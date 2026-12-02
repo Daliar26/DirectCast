@@ -317,29 +317,41 @@ class CastService : Service() {
             }
         }
 
-        private fun buildFormat(full: Boolean): MediaFormat =
+        /**
+         * Формат кодера. [level]: 0 — профиль Baseline (самый совместимый с декодерами проекторов),
+         * 1 — без явного профиля, 2 — минимальный набор параметров.
+         */
+        private fun buildFormat(level: Int): MediaFormat =
             MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-                if (full) {
+                if (level <= 1) {
                     // Повтор кадра, когда экран статичен, и SPS/PPS в каждом ключевом кадре.
                     setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 200_000L)
                     setInteger("prepend-sps-pps-to-idr-frames", 1)
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                 }
+                if (level == 0) {
+                    setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                }
             }
 
-        /** Запускает кодер; если устройство не принимает расширенные параметры — повторяет с минимальными. */
+        /** Запускает кодер; если устройство не принимает параметры — повторяет с более простыми. */
         private fun startEncoder(): Pair<MediaCodec, Surface> {
             var lastError: Exception? = null
-            for (full in booleanArrayOf(true, false)) {
+            for (level in 0..2) {
                 val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 try {
-                    enc.configure(buildFormat(full), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    enc.configure(buildFormat(level), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                     val surf = enc.createInputSurface()
                     enc.start()
+                    AppLog.add("Кодер H.264: ${enc.name}" + when (level) {
+                        0 -> ", профиль Baseline"
+                        1 -> ", профиль по умолчанию"
+                        else -> ", минимальные параметры"
+                    })
                     return Pair(enc, surf)
                 } catch (e: Exception) {
                     lastError = e

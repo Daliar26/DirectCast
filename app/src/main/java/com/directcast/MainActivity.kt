@@ -149,7 +149,7 @@ class MainActivity : Activity() {
     private fun showHome() {
         leaveScreen()
         screen = "home"
-        val col = newPage("DirectCast 0.3.1")
+        val col = newPage("DirectCast 0.3.2")
         col.addView(
             label(
                 "Передача экрана телефона на проектор по Wi‑Fi — с картинкой и звуком.\n\n" +

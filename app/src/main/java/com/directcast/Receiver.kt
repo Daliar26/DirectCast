@@ -5,7 +5,9 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaCodec
+import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.os.Build
 import android.view.Surface
 import java.io.BufferedInputStream
 import java.io.DataInputStream
@@ -292,22 +294,84 @@ class StreamReceiver(
         private val outThread: Thread
 
         init {
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
             val (sps, pps) = findCsd(csdSource)
-            if (sps != null) format.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
-            if (pps != null) format.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1024 * 1024)
-            format.setInteger("low-latency", 1)
-            val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            try {
-                c.configure(format, surface, null, 0)
-                c.start()
-            } catch (e: Exception) {
-                try { c.release() } catch (_: Exception) {}
-                throw e
-            }
-            codec = c
+            codec = openDecoder(sps, pps)
             outThread = thread(name = "DC-decoder-out", isDaemon = true) { drain() }
+        }
+
+        private var sizeDropLogged = false
+
+        /** Формат для попытки номер [variant]: 0 — полный, 1 — только SPS/PPS, 2 — минимальный. */
+        private fun format(variant: Int, sps: ByteArray?, pps: ByteArray?): MediaFormat {
+            val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
+            if (variant <= 1) {
+                if (sps != null) f.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+                if (pps != null) f.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+            }
+            if (variant == 0) {
+                f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 512 * 1024)
+                if (Build.VERSION.SDK_INT >= 30) f.setInteger("low-latency", 1)
+            }
+            return f
+        }
+
+        /** Все декодеры H.264 устройства: сначала аппаратные, потом программные. */
+        private fun candidateNames(): List<String> {
+            val names = ArrayList<String>()
+            try {
+                for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+                    if (info.isEncoder) continue
+                    if (info.supportedTypes.none { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) }) continue
+                    if (info.name.contains("secure", true)) continue
+                    names.add(info.name)
+                }
+            } catch (_: Exception) {
+            }
+            return names.sortedBy { if (it.startsWith("OMX.google.") || it.startsWith("c2.android.")) 1 else 0 }
+        }
+
+        /**
+         * Подбирает работающий декодер: перебирает все декодеры устройства и для каждого
+         * упрощает параметры. Код ошибки 0xfffffc0e (-1010) означает «формат не поддерживается».
+         */
+        private fun openDecoder(sps: ByteArray?, pps: ByteArray?): MediaCodec {
+            val names: List<String?> = candidateNames().ifEmpty { listOf(null) }
+            val errors = ArrayList<String>()
+            for (name in names) {
+                var firstMsg = ""
+                for (variant in 0..2) {
+                    var c: MediaCodec? = null
+                    try {
+                        c = if (name == null) MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                        else MediaCodec.createByCodecName(name)
+                        c.configure(format(variant, sps, pps), surface, null, 0)
+                        c.start()
+                        log("Декодер H.264: ${c.name}" + if (variant > 0) " (упрощённые параметры)" else "")
+                        return c
+                    } catch (e: Exception) {
+                        try { c?.release() } catch (_: Exception) {}
+                        val msg = e.message ?: e.javaClass.simpleName
+                        if (variant == 0) firstMsg = msg
+                        if (variant == 2) errors.add("${name ?: "по умолчанию"}: ${if (firstMsg == msg) msg else "$firstMsg / $msg"}")
+                    }
+                }
+            }
+            // Диагностика: умеет ли декодер запуститься без поверхности вывода.
+            var surfaceHint = ""
+            val probe = names.firstOrNull()
+            try {
+                val c = if (probe == null) MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                else MediaCodec.createByCodecName(probe)
+                try {
+                    c.configure(format(2, sps, pps), null, null, 0)
+                    c.start()
+                    surfaceHint = "; без вывода на экран декодер запускается — проблема в поверхности экрана"
+                } finally {
+                    try { c.release() } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {
+            }
+            throw IOException("ни один декодер H.264 не подошёл (${errors.take(3).joinToString("; ")})$surfaceHint")
         }
 
         private fun drain() {
@@ -339,6 +403,10 @@ class StreamReceiver(
                 }
                 val buf = codec.getInputBuffer(idx)
                 if (buf == null || data.size > buf.capacity()) {
+                    if (!sizeDropLogged) {
+                        sizeDropLogged = true
+                        log("Кадр ${data.size / 1024} КБ не помещается в буфер декодера (${(buf?.capacity() ?: 0) / 1024} КБ) — пропущен")
+                    }
                     codec.queueInputBuffer(idx, 0, 0, ptsUs, 0)
                     return
                 }
