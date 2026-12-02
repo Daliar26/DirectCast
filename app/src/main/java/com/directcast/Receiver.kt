@@ -44,6 +44,7 @@ class StreamReceiver(
         if (running) return
         running = true
         thread(name = "DC-discovery", isDaemon = true) { discoveryLoop() }
+        thread(name = "DC-announce", isDaemon = true) { announceLoop() }
         thread(name = "DC-accept", isDaemon = true) { acceptLoop() }
     }
 
@@ -93,8 +94,47 @@ class StreamReceiver(
             DatagramSocket().use { s ->
                 to.hostAddress?.let { NetUtil.bind(ctx, it, s) }
                 s.send(DatagramPacket(bytes, bytes.size, to, port))
+                if (port != Proto.ANNOUNCE_PORT) {
+                    s.send(DatagramPacket(bytes, bytes.size, to, Proto.ANNOUNCE_PORT))
+                }
             }
         } catch (_: Exception) {
+        }
+    }
+
+    /** Сам объявляет себя в сети: «я здесь» — раз в полторы секунды на все адреса, где телефон может слушать. */
+    private fun announceLoop() {
+        val msg = "${Proto.REPLY}|$deviceName|${Proto.STREAM_PORT}".toByteArray()
+        var told = false
+        while (running) {
+            try {
+                val addrs = NetUtil.localAddresses()
+                for (a in addrs) {
+                    val s = DatagramSocket()
+                    try {
+                        NetUtil.bind(ctx, a.ip, s)
+                        s.broadcast = true
+                        for (t in NetUtil.signalTargets(ctx, a)) {
+                            try {
+                                s.send(DatagramPacket(msg, msg.size, InetAddress.getByName(t), Proto.ANNOUNCE_PORT))
+                            } catch (_: Exception) {
+                            }
+                        }
+                    } finally {
+                        try { s.close() } catch (_: Exception) {}
+                    }
+                }
+                if (!told && addrs.isNotEmpty()) {
+                    told = true
+                    log("Рассылаю сигнал «я здесь» — телефон найдёт проектор сам")
+                }
+            } catch (_: Exception) {
+            }
+            var waited = 0
+            while (running && waited < 1500) {
+                try { Thread.sleep(100) } catch (_: InterruptedException) { return }
+                waited += 100
+            }
         }
     }
 

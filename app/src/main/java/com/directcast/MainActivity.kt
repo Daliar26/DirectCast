@@ -45,7 +45,7 @@ class MainActivity : Activity() {
     private var overlay: View? = null
     private var surfaceView: SurfaceView? = null
 
-    @Volatile private var discoveryToken = 0
+    private var discovery: DiscoverySession? = null
     private var pendingCapture = false
 
     private val ticker = object : Runnable {
@@ -64,7 +64,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        showHome()
+        // Проектор открывается сразу в режиме «Приёмник», если им пользовались в прошлый раз.
+        if (savedInstanceState == null && prefs().getString("mode", "") == "receiver") showReceiver() else showHome()
     }
 
     override fun onResume() {
@@ -129,7 +130,8 @@ class MainActivity : Activity() {
     }
 
     private fun leaveScreen() {
-        discoveryToken++
+        discovery?.stop()
+        discovery = null
         receiver?.stop()
         receiver = null
         releaseLocks()
@@ -147,7 +149,7 @@ class MainActivity : Activity() {
     private fun showHome() {
         leaveScreen()
         screen = "home"
-        val col = newPage("DirectCast 0.3")
+        val col = newPage("DirectCast 0.3.1")
         col.addView(
             label(
                 "Передача экрана телефона на проектор по Wi‑Fi — с картинкой и звуком.\n\n" +
@@ -172,6 +174,7 @@ class MainActivity : Activity() {
     private fun showReceiver() {
         leaveScreen()
         screen = "receiver"
+        prefs().edit().putString("mode", "receiver").apply()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         acquireLocks()
 
@@ -312,24 +315,34 @@ class MainActivity : Activity() {
     private fun showSender() {
         leaveScreen()
         screen = "sender"
+        prefs().edit().putString("mode", "sender").apply()
+        acquireLocks()
         val col = newPage("Передатчик")
         netView = label("")
         col.addView(netView)
-        col.addView(makeButton("Найти проектор") { startDiscovery() })
+        col.addView(makeButton("Искать проектор заново") { startDiscovery() })
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         foundBox = box
         col.addView(box)
-        col.addView(label("IP проектора (виден на его экране):", 14f))
+        col.addView(label("IP проектора (виден на его экране). Можно ввести только последние цифры:", 14f))
         val input = EditText(this).apply {
-            hint = "например 192.168.43.120"
+            hint = "например 10.145.157.100 или просто 100"
             setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            // Обычная текстовая клавиатура: у «числовой» на русской раскладке вместо точки стоит запятая.
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setTextColor(Color.WHITE)
             setHintTextColor(0xFF8899AA.toInt())
             setText(prefs().getString("ip", ""))
         }
         ipInput = input
-        col.addView(input)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(makeButton("  .  ") {
+            val et = ipInput
+            if (et != null) et.text.insert(et.selectionStart.coerceAtLeast(0), ".")
+        })
+        col.addView(row)
         col.addView(makeButton("Проверить связь") { testConnection() })
         val q = makeButton(qualityLabel()) {}
         q.setOnClickListener {
@@ -355,27 +368,16 @@ class MainActivity : Activity() {
     }
 
     private fun startDiscovery() {
-        val token = ++discoveryToken
+        discovery?.stop()
+        discovery = null
         foundBox?.removeAllViews()
-        if (NetUtil.localAddresses().isEmpty()) {
-            AppLog.add("Нет Wi‑Fi / точки доступа: включите точку доступа и подключите к ней проектор")
-            return
-        }
-        AppLog.add("Ищу проектор в сети…")
-        val appCtx = applicationContext
-        thread(name = "DC-find", isDaemon = true) {
-            var count = 0
-            Discovery.discover(appCtx, 3500, { discoveryToken != token }) { f ->
-                count++
-                runOnUiThread { if (token == discoveryToken) addFound(f) }
-            }
-            if (token == discoveryToken) {
-                AppLog.add(
-                    if (count == 0) "Проектор сам не нашёлся. На проекторе должен быть открыт «Приёмник»; можно ввести IP вручную."
-                    else "Найдено проекторов: $count"
-                )
-            }
-        }
+        val d = DiscoverySession(
+            applicationContext,
+            { f -> runOnUiThread { addFound(f) } },
+            { msg -> AppLog.add(msg) }
+        )
+        discovery = d
+        d.start()
     }
 
     private fun addFound(f: FoundReceiver) {
@@ -384,14 +386,15 @@ class MainActivity : Activity() {
         if (box.childCount == 1) ipInput?.setText(f.ip)
     }
 
-    private fun currentIp(): String = ipInput?.text?.toString()?.trim().orEmpty()
+    private fun currentIp(): String = NetUtil.completeIp(ipInput?.text?.toString().orEmpty())
 
     private fun testConnection() {
         val ip = currentIp()
         if (!NetUtil.validIp(ip)) {
-            AppLog.add("Введите IP полностью, например 192.168.43.120")
+            AppLog.add("Введите IP проектора, например 10.145.157.100 (или только последние цифры)")
             return
         }
+        ipInput?.setText(ip)
         AppLog.add("Проверяю $ip:${Proto.STREAM_PORT} …")
         val appCtx = applicationContext
         thread(name = "DC-test", isDaemon = true) {
@@ -403,13 +406,14 @@ class MainActivity : Activity() {
     private fun startCastFlow() {
         val ip = currentIp()
         if (!NetUtil.validIp(ip)) {
-            AppLog.add("Введите IP полностью, например 192.168.43.120")
+            AppLog.add("Введите IP проектора, например 10.145.157.100 (или только последние цифры)")
             return
         }
         if (CastService.running) {
             AppLog.add("Трансляция уже идёт. Сначала нажмите «Остановить».")
             return
         }
+        ipInput?.setText(ip)
         prefs().edit().putString("ip", ip).apply()
         // Сначала проверяем связь, чтобы не просить разрешение на захват зря.
         AppLog.add("Проверяю связь с проектором $ip …")

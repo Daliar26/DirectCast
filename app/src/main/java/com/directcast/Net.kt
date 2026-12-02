@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import java.io.DataOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -19,12 +20,15 @@ import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /** Параметры протокола. Телефон и проектор должны быть одной версии приложения. */
 object Proto {
     const val STREAM_PORT = 5000      // TCP: видео и звук
-    const val DISCOVERY_PORT = 5001   // UDP: автопоиск проектора
+    const val DISCOVERY_PORT = 5001   // UDP: проектор слушает вопрос «где ты?»
+    const val ANNOUNCE_PORT = 5002    // UDP: телефон слушает ответ/сигнал «я здесь»
     const val MAGIC = 0x44435354      // "DCST"
     const val VERSION = 3
 
@@ -92,6 +96,71 @@ object NetUtil {
         val a = localAddresses()
         return if (a.isEmpty()) "нет подключения к Wi‑Fi / точке доступа"
         else a.joinToString("\n") { "• ${it.ip}/${it.prefix}  (${it.ifName})" }
+    }
+
+    fun ipToInt(ip: String): Int {
+        val p = ip.split('.')
+        return (p[0].toInt() shl 24) or (p[1].toInt() shl 16) or (p[2].toInt() shl 8) or p[3].toInt()
+    }
+
+    fun intToIp(v: Int): String = "${(v ushr 24) and 255}.${(v ushr 16) and 255}.${(v ushr 8) and 255}.${v and 255}"
+
+    /** Адреса подсети для опроса: своя /24 (или вся подсеть, если она не шире /20), без собственного адреса. */
+    fun hostsOf(a: LocalAddr): List<String> {
+        val ip = ipToInt(a.ip)
+        val prefix = if (a.prefix in 20..23) a.prefix else 24
+        val mask = -1 shl (32 - prefix)
+        val network = ip and mask
+        val count = 1 shl (32 - prefix)
+        val out = ArrayList<String>(count)
+        for (i in 1 until count - 1) {
+            val h = network + i
+            if (h != ip) out.add(intToIp(h))
+        }
+        return out
+    }
+
+    @Suppress("DEPRECATION")
+    fun gatewayOf(ctx: Context): String? = try {
+        val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val g = wm.dhcpInfo?.gateway ?: 0
+        if (g == 0) null else "${g and 255}.${(g shr 8) and 255}.${(g shr 16) and 255}.${(g shr 24) and 255}"
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Куда слать сигналы «где ты?» и «я здесь»: широковещательные адреса и шлюз.
+     * Если телефон раздаёт точку доступа, шлюзом для проектора является сам телефон —
+     * так сигнал доходит даже там, где широковещание фильтруется.
+     */
+    fun signalTargets(ctx: Context, a: LocalAddr): List<String> {
+        val base = a.ip.substringBeforeLast('.')
+        val set = LinkedHashSet<String>()
+        set.add("255.255.255.255")
+        a.broadcast?.let { set.add(it) }
+        set.add("$base.255")
+        gatewayOf(ctx)?.let { set.add(it) }
+        set.add("$base.1")
+        set.remove(a.ip)
+        return set.toList()
+    }
+
+    /**
+     * Приводит введённый адрес к виду 10.145.157.100: понимает запятую, пробел и «/» вместо точки,
+     * а если введены только последние цифры («100» или «157.100») — достраивает начало из своей сети.
+     */
+    fun completeIp(raw: String): String {
+        val s = raw.trim().replace(',', '.').replace(' ', '.').replace('/', '.')
+            .replace(Regex("\\.+"), ".").trim('.')
+        if (s.isEmpty()) return ""
+        val parts = s.split('.')
+        if (parts.size in 1..3 && parts.all { it.isNotEmpty() && it.length <= 3 && it.all { c -> c.isDigit() } }) {
+            val own = localAddresses().firstOrNull() ?: return s
+            val base = own.ip.split('.')
+            return (base.take(4 - parts.size) + parts).joinToString(".")
+        }
+        return s
     }
 
     private val ipRegex = Regex("^(25[0-5]|2[0-4]\\d|1?\\d?\\d)(\\.(25[0-5]|2[0-4]\\d|1?\\d?\\d)){3}$")
@@ -218,85 +287,164 @@ object NetUtil {
     }
 }
 
-object Discovery {
-    /**
-     * Ищет приёмники: на каждом локальном интерфейсе шлёт UDP-запрос широковещательно
-     * и каждому адресу подсети /24 — так поиск работает и там, где broadcast фильтруется.
-     */
-    fun discover(ctx: Context, durationMs: Int, isCancelled: () -> Boolean, onFound: (FoundReceiver) -> Unit) {
-        val addrs = NetUtil.localAddresses()
-        if (addrs.isEmpty()) return
-        val own = addrs.map { it.ip }.toSet()
-        val seen = HashSet<String>()
-        val workers = addrs.map { a ->
-            thread(name = "DC-scan-${a.ifName}", isDaemon = true) {
-                scan(ctx, a, own, durationMs, isCancelled) { f ->
-                    val isNew = synchronized(seen) { seen.add(f.ip) }
-                    if (isNew) onFound(f)
-                }
-            }
-        }
-        for (w in workers) {
-            try { w.join(durationMs + 1500L) } catch (_: InterruptedException) {}
+/**
+ * Поиск проектора в обе стороны:
+ *  • слушает сигнал «я здесь», который проектор сам рассылает по сети (порт 5002);
+ *  • сам спрашивает «где ты?» — широковещательно, шлюзу и каждому адресу подсети (порт 5001);
+ *  • если по UDP тишина — проверяет TCP-порт проектора на каждом адресе подсети.
+ * Работает, пока открыт экран «Передатчик», и показывает проектор, как только он появился.
+ */
+class DiscoverySession(
+    private val ctx: Context,
+    private val onFound: (FoundReceiver) -> Unit,
+    private val onStatus: (String) -> Unit
+) {
+    @Volatile private var running = false
+    @Volatile private var listener: DatagramSocket? = null
+    private val found = HashSet<String>()
+
+    fun start() {
+        if (running) return
+        running = true
+        thread(name = "DC-listen", isDaemon = true) { listenLoop() }
+        thread(name = "DC-probe", isDaemon = true) { probeLoop() }
+    }
+
+    fun stop() {
+        running = false
+        try { listener?.close() } catch (_: Exception) {}
+    }
+
+    private fun foundCount(): Int = synchronized(found) { found.size }
+
+    private fun alreadyFound(ip: String): Boolean = synchronized(found) { ip in found }
+
+    private fun report(f: FoundReceiver, how: String) {
+        val isNew = synchronized(found) { found.add(f.ip) }
+        if (isNew) {
+            onStatus("Найден проектор ${f.name} (${f.ip}) — $how")
+            onFound(f)
         }
     }
 
-    private fun scan(
-        ctx: Context, a: LocalAddr, own: Set<String>, durationMs: Int,
-        isCancelled: () -> Boolean, onFound: (FoundReceiver) -> Unit
-    ) {
-        val sock = try { DatagramSocket() } catch (_: Exception) { return }
+    private fun listenLoop() {
+        try {
+            val s = DatagramSocket(null)
+            s.reuseAddress = true
+            s.bind(InetSocketAddress(Proto.ANNOUNCE_PORT))
+            s.broadcast = true
+            listener = s
+            if (!running) { s.close(); return }
+            val buf = ByteArray(512)
+            while (running) {
+                val p = DatagramPacket(buf, buf.size)
+                s.receive(p)
+                val text = String(p.data, 0, p.length)
+                if (!text.startsWith(Proto.REPLY)) continue
+                val ip = p.address.hostAddress ?: continue
+                val parts = text.split("|")
+                val name = parts.getOrNull(1)?.ifBlank { null } ?: "Проектор"
+                val port = parts.getOrNull(2)?.toIntOrNull() ?: Proto.STREAM_PORT
+                report(FoundReceiver(ip, name, port), "по сигналу проектора")
+            }
+        } catch (e: Exception) {
+            if (running) onStatus("Приём сигналов проектора недоступен (${e.message}); ищу опросом сети")
+        }
+    }
+
+    private fun probeLoop() {
+        var round = 0
+        var lastTcp = 0L
+        var toldNothing = false
+        while (running) {
+            val addrs = NetUtil.localAddresses()
+            if (addrs.isEmpty()) {
+                if (round % 5 == 0) onStatus("Нет подключения к Wi‑Fi / точке доступа телефона")
+            } else {
+                var sent = 0
+                for (a in addrs) {
+                    if (!running) return
+                    sent += sendQueries(a, round % 3 == 0)
+                }
+                if (round == 0) {
+                    onStatus("Ищу проектор в сетях: " + addrs.joinToString { "${it.ip}/${it.prefix}" } +
+                        " (отправлено запросов: $sent)")
+                }
+                val now = System.currentTimeMillis()
+                if (foundCount() == 0 && round >= 1 && now - lastTcp > 10_000) {
+                    lastTcp = now
+                    tcpScan(addrs)
+                }
+                if (round == 5 && foundCount() == 0 && !toldNothing) {
+                    toldNothing = true
+                    onStatus("Проектор не отвечает. Проверьте, что он в той же сети и на нём открыт «Приёмник», " +
+                        "или введите его IP вручную.")
+                }
+            }
+            round++
+            var waited = 0
+            while (running && waited < 2000) {
+                try { Thread.sleep(100) } catch (_: InterruptedException) { return }
+                waited += 100
+            }
+        }
+    }
+
+    /** Отправляет «где ты?» на широковещательные адреса и (при [full]) каждому адресу подсети. */
+    private fun sendQueries(a: LocalAddr, full: Boolean): Int {
+        val sock = try { DatagramSocket() } catch (_: Exception) { return 0 }
+        var n = 0
         try {
             NetUtil.bind(ctx, a.ip, sock)
             sock.broadcast = true
-            sock.soTimeout = 150
             val query = Proto.QUERY.toByteArray()
-
             fun sendTo(ip: String) {
                 try {
                     sock.send(DatagramPacket(query, query.size, InetAddress.getByName(ip), Proto.DISCOVERY_PORT))
+                    n++
                 } catch (_: Exception) {
                 }
             }
-
-            fun sendAll() {
-                sendTo("255.255.255.255")
-                a.broadcast?.let { sendTo(it) }
-                val base = a.ip.substringBeforeLast('.')
-                sendTo("$base.255")
-                for (i in 1..254) {
-                    val ip = "$base.$i"
-                    if (ip !in own) sendTo(ip)
-                }
-            }
-
-            val start = System.currentTimeMillis()
-            val buf = ByteArray(512)
-            var resent = 0
-            sendAll()
-            while (!isCancelled() && System.currentTimeMillis() - start < durationMs) {
-                val elapsed = System.currentTimeMillis() - start
-                if (resent < 2 && elapsed > 900L * (resent + 1)) {
-                    resent++
-                    sendAll()
-                }
-                try {
-                    val p = DatagramPacket(buf, buf.size)
-                    sock.receive(p)
-                    val text = String(p.data, 0, p.length)
-                    if (text.startsWith(Proto.REPLY)) {
-                        val ip = p.address.hostAddress ?: continue
-                        val parts = text.split("|")
-                        val name = parts.getOrNull(1)?.ifBlank { null } ?: "Проектор"
-                        val port = parts.getOrNull(2)?.toIntOrNull() ?: Proto.STREAM_PORT
-                        onFound(FoundReceiver(ip, name, port))
-                    }
-                } catch (_: SocketTimeoutException) {
-                }
-            }
+            for (t in NetUtil.signalTargets(ctx, a)) sendTo(t)
+            if (full) for (h in NetUtil.hostsOf(a)) sendTo(h)
         } catch (_: Exception) {
         } finally {
             try { sock.close() } catch (_: Exception) {}
+        }
+        return n
+    }
+
+    /** Запасной путь: ищет проектор по открытому TCP-порту на каждом адресе /24. */
+    private fun tcpScan(addrs: List<LocalAddr>) {
+        val pool = Executors.newFixedThreadPool(48)
+        for (a in addrs) {
+            for (h in NetUtil.hostsOf(a.copy(prefix = 24))) {
+                pool.execute { if (running && !alreadyFound(h)) tcpProbe(h) }
+            }
+        }
+        pool.shutdown()
+        try { pool.awaitTermination(25, TimeUnit.SECONDS) } catch (_: InterruptedException) {}
+        pool.shutdownNow()
+    }
+
+    private fun tcpProbe(ip: String) {
+        var s: Socket? = null
+        try {
+            s = NetUtil.connect(ctx, ip, Proto.STREAM_PORT, 400)
+            s.soTimeout = 1000
+            val out = DataOutputStream(s.getOutputStream())
+            out.writeInt(Proto.MAGIC)
+            out.writeInt(Proto.VERSION)
+            out.writeInt(0)
+            out.writeInt(0)
+            out.flush()
+            when (s.getInputStream().read()) {
+                Proto.ACK_OK -> report(FoundReceiver(ip, "Проектор", Proto.STREAM_PORT), "по открытому порту")
+                Proto.ACK_BAD_VERSION -> onStatus("На $ip стоит DirectCast другой версии — обновите приложение на проекторе")
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { s?.close() } catch (_: Exception) {}
         }
     }
 }
