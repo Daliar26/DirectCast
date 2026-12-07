@@ -37,6 +37,7 @@ object Proto {
     const val TYPE_DELTA = 2          // обычный кадр
     const val TYPE_PING = 3           // keep-alive
     const val TYPE_AUDIO = 4          // PCM 16 бит, стерео
+    const val TYPE_STATS = 5          // диагностическая статистика передатчика
 
     const val ACK_OK = 1
     const val ACK_BAD_VERSION = 2
