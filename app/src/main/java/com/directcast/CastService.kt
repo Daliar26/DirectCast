@@ -313,6 +313,7 @@ class CastService : Service() {
                         adaptBitrate(enc)
                         state="Трансляция $host · ${"%.1f".format(mbit)} Мбит/с · очередь ${queuedBytes/1024} КБ"
                         AppLog.add("TCP ${"%.1f".format(mbit)} Мбит/с; очередь ${queuedBytes/1024} КБ; отправка ${sendDelayMs} мс; сброшено ${droppedFrames}; битрейт ${currentBitrate/1000} кбит/с")
+                        enqueueFrame(Proto.TYPE_STATS, 0L, "очередь=${queuedBytes/1024}KB; задержка=${sendDelayMs}ms; сбросы=$droppedFrames; bitrate=${currentBitrate/1000}kbps".toByteArray())
                         windowStart=now
                         windowBytes=0
                     }
