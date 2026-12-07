@@ -221,7 +221,6 @@ class CastService : Service() {
 
         fun stop() {
             active = false
-            synchronized(queueLock) { queueLock.notifyAll() }
             try { socket?.close() } catch (_: Exception) {}
         }
 
@@ -459,7 +458,7 @@ class CastService : Service() {
                     queuedBytes=0
                 }
                 if((queuedBytes+data.size<=maxQueueBytes && frameQueue.size<maxQueueFrames) || (keyOrConfig && frameQueue.isEmpty() && data.size<=8_000_000)) {
-                    frameQueue.addLast(QueuedFrame(type,pts,data,now)); queuedBytes+=data.size; queueLock.notifyAll()
+                    frameQueue.addLast(QueuedFrame(type,pts,data,now)); queuedBytes+=data.size
                 } else { droppedFrames++; idr=true }
             }
             if(idr) requestSyncFrame()
@@ -469,9 +468,8 @@ class CastService : Service() {
             try {
                 while(active || synchronized(queueLock){frameQueue.isNotEmpty()}) {
                     val packet=synchronized(queueLock) {
-                        if(frameQueue.isEmpty()) queueLock.wait(100)
                         if(frameQueue.isEmpty()) null else frameQueue.removeFirst().also { queuedBytes=(queuedBytes-it.data.size).coerceAtLeast(0) }
-                    } ?: continue
+                    } ?: run { Thread.sleep(5); continue }
                     val t=System.currentTimeMillis()
                     writeFrame(out,packet.type,packet.pts,packet.data)
                     sendDelayMs=System.currentTimeMillis()-t
