@@ -454,7 +454,7 @@ class CastService : Service() {
                     }
                 }
                 val keyOrConfig = type==Proto.TYPE_KEY || type==Proto.TYPE_CONFIG
-                if(keyOrConfig && data.size>maxQueueBytes) {
+                if(keyOrConfig && (data.size>maxQueueBytes || queuedBytes+data.size>maxQueueBytes || frameQueue.size>=maxQueueFrames)) {
                     frameQueue.clear()
                     queuedBytes=0
                 }
