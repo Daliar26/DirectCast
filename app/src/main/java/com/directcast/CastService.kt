@@ -469,7 +469,8 @@ class CastService : Service() {
                 while(active || synchronized(queueLock){frameQueue.isNotEmpty()}) {
                     val packet=synchronized(queueLock) {
                         if(frameQueue.isEmpty()) null else frameQueue.removeFirst().also { queuedBytes=(queuedBytes-it.data.size).coerceAtLeast(0) }
-                    } ?: run { Thread.sleep(5); continue }
+                    }
+                    if(packet==null) { Thread.sleep(5); continue }
                     val t=System.currentTimeMillis()
                     writeFrame(out,packet.type,packet.pts,packet.data)
                     sendDelayMs=System.currentTimeMillis()-t
