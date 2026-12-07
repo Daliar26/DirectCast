@@ -202,7 +202,7 @@ class CastService : Service() {
         private val sendLock = Any()
         private data class QueuedFrame(val type:Int,val pts:Long,val data:ByteArray,val at:Long)
         private val frameQueue = ArrayDeque<QueuedFrame>()
-        private val queueLock = Object()
+        private val queueLock = Any()
         @Volatile private var queuedBytes = 0L
         @Volatile private var droppedFrames = 0L
         @Volatile private var sendDelayMs = 0L
