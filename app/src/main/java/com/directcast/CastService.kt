@@ -454,6 +454,10 @@ class CastService : Service() {
                     }
                 }
                 val keyOrConfig = type==Proto.TYPE_KEY || type==Proto.TYPE_CONFIG
+                if(keyOrConfig && data.size>maxQueueBytes) {
+                    frameQueue.clear()
+                    queuedBytes=0
+                }
                 if((queuedBytes+data.size<=maxQueueBytes && frameQueue.size<maxQueueFrames) || (keyOrConfig && frameQueue.isEmpty() && data.size<=8_000_000)) {
                     frameQueue.addLast(QueuedFrame(type,pts,data,now)); queuedBytes+=data.size; queueLock.notifyAll()
                 } else { droppedFrames++; idr=true }
