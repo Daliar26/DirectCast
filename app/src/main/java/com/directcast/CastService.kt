@@ -453,7 +453,8 @@ class CastService : Service() {
                         while(clean.hasNext()) { val q=clean.next(); if(q.type==Proto.TYPE_DELTA) { queuedBytes-=q.data.size; clean.remove(); droppedFrames++; idr=true } }
                     }
                 }
-                if(queuedBytes+data.size<=maxQueueBytes && frameQueue.size<maxQueueFrames) {
+                val keyOrConfig = type==Proto.TYPE_KEY || type==Proto.TYPE_CONFIG
+                if((queuedBytes+data.size<=maxQueueBytes && frameQueue.size<maxQueueFrames) || (keyOrConfig && frameQueue.isEmpty() && data.size<=8_000_000)) {
                     frameQueue.addLast(QueuedFrame(type,pts,data,now)); queuedBytes+=data.size; queueLock.notifyAll()
                 } else { droppedFrames++; idr=true }
             }
