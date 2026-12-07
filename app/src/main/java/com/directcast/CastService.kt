@@ -337,11 +337,17 @@ class CastService : Service() {
          * Формат кодера. [level]: 0 — профиль Baseline (самый совместимый с декодерами проекторов),
          * 1 — без явного профиля, 2 — минимальный набор параметров.
          */
-        private fun buildFormat(level: Int): MediaFormat =
+        private fun buildFormat(level: Int, enc: MediaCodec): MediaFormat =
             MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate)
-                try { setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) } catch (_: Exception) {}
+                try {
+                    val caps = enc.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).encoderCapabilities
+                    val mode = if (caps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                    else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, mode)
+                } catch (_: Exception) {}
                 setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                 if (level <= 1) {
@@ -361,7 +367,7 @@ class CastService : Service() {
             for (level in 0..2) {
                 val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 try {
-                    enc.configure(buildFormat(level), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    enc.configure(buildFormat(level, enc), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                     val surf = enc.createInputSurface()
                     enc.start()
                     AppLog.add("Кодер H.264: ${enc.name}" + when (level) {
