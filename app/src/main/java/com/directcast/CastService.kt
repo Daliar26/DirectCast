@@ -33,6 +33,7 @@ import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.io.IOException
 import java.net.Socket
+import java.util.ArrayDeque
 import kotlin.concurrent.thread
 
 /**
@@ -199,6 +200,16 @@ class CastService : Service() {
         @Volatile private var active = true
         @Volatile private var socket: Socket? = null
         private val sendLock = Any()
+        private data class QueuedFrame(val type:Int,val pts:Long,val data:ByteArray,val at:Long)
+        private val frameQueue = ArrayDeque<QueuedFrame>()
+        private val queueLock = Object()
+        @Volatile private var queuedBytes = 0L
+        @Volatile private var droppedFrames = 0L
+        @Volatile private var sendDelayMs = 0L
+        private val maxQueueBytes = 2L * 1024L * 1024L
+        private val maxQueueFrames = 48
+        @Volatile private var currentBitrate = bitrate
+        @Volatile private var lastIdrRequest = 0L
         private var codec: MediaCodec? = null
         private var projection: MediaProjection? = null
         private var virtualDisplay: VirtualDisplay? = null
@@ -210,6 +221,7 @@ class CastService : Service() {
 
         fun stop() {
             active = false
+            synchronized(queueLock) { queueLock.notifyAll() }
             try { socket?.close() } catch (_: Exception) {}
         }
 
@@ -252,6 +264,7 @@ class CastService : Service() {
                 }
                 s.soTimeout = 0
                 AppLog.add("Проектор подтвердил соединение")
+                thread(name = "DC-tcp-writer", isDaemon = true) { writerLoop(out) }
 
                 // 3. Кодер и виртуальный экран.
                 val (enc, inputSurface) = startEncoder()
@@ -283,7 +296,7 @@ class CastService : Service() {
                                 (info.flags and MediaCodec.BUFFER_FLAG_SYNC_FRAME) != 0 -> Proto.TYPE_KEY
                                 else -> Proto.TYPE_DELTA
                             }
-                            writeFrame(out, type, info.presentationTimeUs, bytes)
+                            enqueueFrame(type, info.presentationTimeUs, bytes)
                             windowBytes += bytes.size
                             lastSend = System.currentTimeMillis()
                         }
@@ -295,10 +308,13 @@ class CastService : Service() {
                         lastSend = now
                     }
                     if (now - windowStart >= 2000) {
-                        val mbit = windowBytes * 8.0 / ((now - windowStart) * 1000.0)
-                        state = "Трансляция идёт на $host (${"%.1f".format(mbit)} Мбит/с)"
-                        windowStart = now
-                        windowBytes = 0
+                        val elapsed=(now-windowStart).coerceAtLeast(1)
+                        val mbit=windowBytes*8.0/(elapsed*1000.0)
+                        adaptBitrate(enc)
+                        state="Трансляция $host · ${"%.1f".format(mbit)} Мбит/с · очередь ${queuedBytes/1024} КБ"
+                        AppLog.add("TCP ${"%.1f".format(mbit)} Мбит/с; очередь ${queuedBytes/1024} КБ; отправка ${sendDelayMs} мс; сброшено ${droppedFrames}; битрейт ${currentBitrate/1000} кбит/с")
+                        windowStart=now
+                        windowBytes=0
                     }
                 }
                 AppLog.add("Трансляция остановлена")
@@ -324,7 +340,8 @@ class CastService : Service() {
         private fun buildFormat(level: Int): MediaFormat =
             MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate)
+                try { setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) } catch (_: Exception) {}
                 setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                 if (level <= 1) {
@@ -406,7 +423,7 @@ class CastService : Service() {
                             val n = rec.read(buf, 0, buf.size)
                             if (n < 0) break
                             if (n == 0) continue
-                            writeFrame(out, Proto.TYPE_AUDIO, 0L, if (n == buf.size) buf else buf.copyOf(n))
+                            enqueueFrame(Proto.TYPE_AUDIO, 0L, buf.copyOf(n))
                         }
                     } catch (e: Exception) {
                         if (active) AppLog.add("Звук остановлен: ${e.message}")
@@ -415,6 +432,64 @@ class CastService : Service() {
             } catch (e: Exception) {
                 AppLog.add("Звук недоступен: ${e.message} — передаётся только картинка")
             }
+        }
+
+        private fun enqueueFrame(type:Int, pts:Long, data:ByteArray) {
+            var idr=false
+            synchronized(queueLock) {
+                val now=System.currentTimeMillis()
+                val it=frameQueue.iterator()
+                while(it.hasNext()) {
+                    val q=it.next()
+                    if(q.type==Proto.TYPE_DELTA && (now-q.at>250 || queuedBytes+data.size>maxQueueBytes || frameQueue.size>=maxQueueFrames)) {
+                        queuedBytes-=q.data.size; it.remove(); droppedFrames++; idr=true
+                    }
+                }
+                if(queuedBytes+data.size>maxQueueBytes || frameQueue.size>=maxQueueFrames) {
+                    if(type==Proto.TYPE_DELTA || type==Proto.TYPE_AUDIO) { droppedFrames++; idr=true }
+                    else {
+                        val clean=frameQueue.iterator()
+                        while(clean.hasNext()) { val q=clean.next(); if(q.type==Proto.TYPE_DELTA) { queuedBytes-=q.data.size; clean.remove(); droppedFrames++; idr=true } }
+                    }
+                }
+                if(queuedBytes+data.size<=maxQueueBytes && frameQueue.size<maxQueueFrames) {
+                    frameQueue.addLast(QueuedFrame(type,pts,data,now)); queuedBytes+=data.size; queueLock.notifyAll()
+                } else { droppedFrames++; idr=true }
+            }
+            if(idr) requestSyncFrame()
+        }
+
+        private fun writerLoop(out:DataOutputStream) {
+            try {
+                while(active || synchronized(queueLock){frameQueue.isNotEmpty()}) {
+                    val packet=synchronized(queueLock) {
+                        if(frameQueue.isEmpty()) queueLock.wait(100)
+                        if(frameQueue.isEmpty()) null else frameQueue.removeFirst().also { queuedBytes=(queuedBytes-it.data.size).coerceAtLeast(0) }
+                    } ?: continue
+                    val t=System.currentTimeMillis()
+                    writeFrame(out,packet.type,packet.pts,packet.data)
+                    sendDelayMs=System.currentTimeMillis()-t
+                }
+            } catch(e:Exception) { if(active) { AppLog.add("TCP send error: ${e.message}"); stop() } }
+        }
+
+        private fun requestSyncFrame() {
+            val now=System.currentTimeMillis()
+            if(now-lastIdrRequest<700)return
+            lastIdrRequest=now
+            try { codec?.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) } catch(_:Exception){}
+        }
+
+        private fun adaptBitrate(enc:MediaCodec) {
+            val congested=queuedBytes>1024L*1024L || sendDelayMs>180
+            val healthy=queuedBytes<256L*1024L && sendDelayMs<70
+            val next=when { congested -> (currentBitrate*0.78).toInt().coerceAtLeast(1_200_000); healthy -> (currentBitrate*1.08).toInt().coerceAtMost(bitrate); else -> currentBitrate }
+            if(next!=currentBitrate) try {
+                enc.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,next) })
+                currentBitrate=next
+                AppLog.add("Adaptive bitrate: ${next/1000} kbps; queue ${queuedBytes/1024} KB")
+            } catch(e:Exception) { AppLog.add("Dynamic bitrate unsupported: ${e.message}") }
+            if(congested)requestSyncFrame()
         }
 
         private fun writeFrame(out: DataOutputStream, type: Int, pts: Long, data: ByteArray) {
@@ -435,6 +510,7 @@ class CastService : Service() {
             try { codec?.release() } catch (_: Exception) {}
             try { projection?.stop() } catch (_: Exception) {}
             try { socket?.close() } catch (_: Exception) {}
+            synchronized(queueLock) { frameQueue.clear(); queuedBytes = 0 }
             audioRec = null
             virtualDisplay = null
             codec = null
