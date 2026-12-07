@@ -30,7 +30,7 @@ object Proto {
     const val DISCOVERY_PORT = 5001   // UDP: проектор слушает вопрос «где ты?»
     const val ANNOUNCE_PORT = 5002    // UDP: телефон слушает ответ/сигнал «я здесь»
     const val MAGIC = 0x44435354      // "DCST"
-    const val VERSION = 3
+    const val VERSION = 4
 
     const val TYPE_CONFIG = 0         // SPS/PPS
     const val TYPE_KEY = 1            // ключевой кадр
