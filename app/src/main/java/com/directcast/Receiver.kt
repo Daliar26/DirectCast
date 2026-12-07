@@ -231,6 +231,9 @@ class StreamReceiver(
         var audio: AudioOut? = null
         var audioFailed = false
         var frames = 0L
+        var receivedBytes = 0L
+        var statsAt = System.currentTimeMillis()
+        var statsFrames = 0L
         try {
             while (running) {
                 val type = input.readUnsignedByte()
@@ -240,6 +243,7 @@ class StreamReceiver(
                 if (size == 0) continue   // keep-alive
                 val data = ByteArray(size)
                 input.readFully(data)
+                receivedBytes += data.size
                 when (type) {
                     Proto.TYPE_CONFIG -> {
                         decoder?.release()
@@ -253,9 +257,11 @@ class StreamReceiver(
                         if (d != null) {
                             d.queue(data, pts)
                             frames++
+                            statsFrames++
                             if (frames == 1L) log("Первый кадр получен, жду вывод на экран…")
                         }
                     }
+                    Proto.TYPE_STATS -> log("Передатчик: ${String(data)}")
                     Proto.TYPE_AUDIO -> {
                         if (audio == null && !audioFailed) {
                             try {
@@ -267,6 +273,16 @@ class StreamReceiver(
                         }
                         audio?.write(data)
                     }
+                }
+                val statNow = System.currentTimeMillis()
+                if (statNow - statsAt >= 2000) {
+                    val seconds = (statNow - statsAt) / 1000.0
+                    val fps = statsFrames / seconds
+                    val mbps = receivedBytes * 8.0 / ((statNow - statsAt) * 1000.0)
+                    log("Приём: ${"%.1f".format(fps)} FPS · ${"%.2f".format(mbps)} Мбит/с · кадров всего $frames")
+                    statsFrames = 0
+                    receivedBytes = 0
+                    statsAt = statNow
                 }
             }
         } catch (e: SocketTimeoutException) {
