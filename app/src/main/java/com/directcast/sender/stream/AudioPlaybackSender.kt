@@ -68,7 +68,8 @@ class AudioPlaybackSender(
         while (running.get()) {
             val count = try { record.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING) }
             catch (_: Exception) { break }
-            if (count <= 0) continue
+            val alignedCount = count - (count % 4)
+            if (alignedCount <= 0) continue
             val ptsUs = System.nanoTime() / 1000L
             val packet = ByteBuffer.allocate(1 + 4 + 8 + alignedCount)
                 .order(ByteOrder.BIG_ENDIAN)
