@@ -55,9 +55,9 @@ jobs:
           DIRECTCAST_KEY_PASS: ${{ secrets.DIRECTCAST_KEY_PASS }}
         run: |
           if [ -n "$DIRECTCAST_KEYSTORE_PATH" ]; then
-            gradle --no-daemon assembleRelease --stacktrace
+            gradle --no-daemon testDebugUnitTest assembleRelease --stacktrace
           else
-            gradle --no-daemon assembleDebug --stacktrace
+            gradle --no-daemon testDebugUnitTest assembleDebug --stacktrace
           fi
 
       - name: Collect APK files
