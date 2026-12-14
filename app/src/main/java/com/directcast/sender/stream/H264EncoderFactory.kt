@@ -39,7 +39,7 @@ object H264EncoderFactory {
         val resolutions = listOf(
             width to height,
             (width * 0.75).toInt().and(1.inv()) to (height * 0.75).toInt().and(1.inv()),
-            1280 to 720
+            if (width >= height) 1280 to 720 else 720 to 1280
         ).distinct()
 
         var lastError: Throwable? = null
