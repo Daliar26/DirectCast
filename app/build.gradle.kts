@@ -1,3 +1,8 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
 import java.util.Properties
 
 val keystorePropsFile = rootProject.file("keystore.properties")
