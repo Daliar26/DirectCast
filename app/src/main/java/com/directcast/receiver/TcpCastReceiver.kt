@@ -1,0 +1,167 @@
+package com.directcast.receiver
+
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.view.Surface
+import java.io.BufferedInputStream
+import java.io.DataInputStream
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
+
+class TcpCastReceiver(private val onStatus: (String) -> Unit) {
+    companion object {
+        private const val PORT = 5001
+        private const val MAX_PACKET = 16 * 1024 * 1024
+        private const val VIDEO_PACKET = 1
+        private const val TELEMETRY_PACKET = 2
+        private const val STREAM_INFO_PACKET = 3
+    }
+
+    private val running = AtomicBoolean(false)
+    @Volatile private var outputSurface: Surface? = null
+    @Volatile private var server: ServerSocket? = null
+    @Volatile private var client: Socket? = null
+    @Volatile private var decoder: MediaCodec? = null
+    @Volatile private var codecConfig: ByteArray? = null
+    @Volatile private var videoWidth = 1280
+    @Volatile private var videoHeight = 720
+
+    fun setSurface(surface: Surface?) {
+        outputSurface = surface
+        if (surface != null && codecConfig != null && decoder == null) tryStartDecoder()
+    }
+
+    fun start() {
+        if (!running.compareAndSet(false, true)) return
+        Thread({
+            try {
+                server = ServerSocket(PORT)
+                server!!.reuseAddress = true
+                onStatus("Приёмник готов. Порт $PORT открыт.")
+                while (running.get()) {
+                    val accepted = server!!.accept()
+                    client = accepted
+                    accepted.tcpNoDelay = true
+                    onStatus("Подключён отправитель: ${accepted.inetAddress.hostAddress}")
+                    receiveLoop(accepted)
+                    releaseDecoder()
+                    try { accepted.close() } catch (_: Exception) { }
+                    client = null
+                    if (running.get()) onStatus("Соединение завершено. Ожидание повторного подключения…")
+                }
+            } catch (e: Exception) {
+                if (running.get()) onStatus("Ошибка приёмника: ${e.message}")
+            } finally {
+                running.set(false)
+                releaseDecoder()
+            }
+        }, "DirectCast-TcpReceiver").start()
+    }
+
+    private fun receiveLoop(socket: Socket) {
+        val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 256 * 1024))
+        while (running.get() && !socket.isClosed) {
+            val type = try { input.readUnsignedByte() } catch (_: Exception) { break }
+            val length = try { input.readInt() } catch (_: Exception) { break }
+            if (length <= 0 || length > MAX_PACKET) throw IllegalStateException("Некорректный размер пакета: $length")
+            val payload = ByteArray(length)
+            input.readFully(payload)
+            when (type) {
+                VIDEO_PACKET -> handleVideoPacket(payload)
+                TELEMETRY_PACKET -> Unit
+                STREAM_INFO_PACKET -> {
+                    if (payload.size == 8) {
+                        val buffer = java.nio.ByteBuffer.wrap(payload)
+                        videoWidth = buffer.int.coerceIn(320, 3840)
+                        videoHeight = buffer.int.coerceIn(240, 3840)
+                        onStatus("Поток ${videoWidth}×${videoHeight}. Получение видео…")
+                    }
+                }
+                else -> throw IllegalStateException("Неизвестный тип пакета: $type")
+            }
+        }
+    }
+
+    private fun handleVideoPacket(payload: ByteArray) {
+        if (payload.size < 9) return
+        val ptsUs = readLong(payload, 0)
+        val flags = payload[8].toInt()
+        val isConfig = (flags and 2) != 0
+        val isKeyFrame = (flags and 1) != 0
+        val data = payload.copyOfRange(9, payload.size)
+        if (data.isEmpty()) return
+        if (isConfig) {
+            codecConfig = data
+            tryStartDecoder()
+            return
+        }
+        val codec = decoder ?: run {
+            if (isKeyFrame) tryStartDecoder()
+            decoder
+        } ?: return
+        try {
+            val index = codec.dequeueInputBuffer(10_000)
+            if (index >= 0) {
+                val buffer = codec.getInputBuffer(index) ?: return
+                buffer.clear()
+                if (data.size > buffer.remaining()) {
+                    codec.queueInputBuffer(index, 0, 0, ptsUs, 0)
+                    return
+                }
+                buffer.put(data)
+                codec.queueInputBuffer(index, 0, data.size, ptsUs, if (isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+            }
+            val info = MediaCodec.BufferInfo()
+            var out = codec.dequeueOutputBuffer(info, 0)
+            while (out >= 0) {
+                codec.releaseOutputBuffer(out, true)
+                out = codec.dequeueOutputBuffer(info, 0)
+            }
+        } catch (e: Exception) {
+            onStatus("Ошибка декодирования: ${e.message}")
+            releaseDecoder()
+        }
+    }
+
+    private fun tryStartDecoder() {
+        if (decoder != null) return
+        val config = codecConfig ?: return
+        val surface = outputSurface ?: return
+        try {
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, videoWidth, videoHeight).apply {
+                setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(config))
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_PACKET)
+            }
+            val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            codec.configure(format, surface, null, 0)
+            codec.start()
+            decoder = codec
+            onStatus("Декодер H.264 запущен. Приём видео…")
+        } catch (e: Exception) {
+            onStatus("Не удалось запустить H.264 декодер: ${e.message}")
+            releaseDecoder()
+        }
+    }
+
+    private fun readLong(bytes: ByteArray, offset: Int): Long {
+        var result = 0L
+        for (i in 0..7) result = (result shl 8) or (bytes[offset + i].toLong() and 0xff)
+        return result
+    }
+
+    private fun releaseDecoder() {
+        val old = decoder
+        decoder = null
+        try { old?.stop() } catch (_: Exception) { }
+        try { old?.release() } catch (_: Exception) { }
+        codecConfig = null
+    }
+
+    fun stop() {
+        running.set(false)
+        try { client?.close() } catch (_: Exception) { }
+        try { server?.close() } catch (_: Exception) { }
+        releaseDecoder()
+    }
+}
