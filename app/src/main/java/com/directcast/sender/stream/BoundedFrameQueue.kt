@@ -13,103 +13,95 @@ class BoundedFrameQueue(
 ) {
     private val lock = ReentrantLock()
     private val notEmpty = lock.newCondition()
-    private val queue = ArrayDeque<EncodedPacket>(maxFrames + 2)
-
+    private val queue = ArrayDeque<EncodedPacket>(maxFrames.coerceAtLeast(1))
     private val droppedCount = AtomicLong(0L)
     private var consecutiveDrops = 0
     private var idrRequestedFlag = false
+    private var latestConfig: EncodedPacket? = null
+    private var configPending = false
 
-    fun offer(packet: EncodedPacket): Boolean {
-        lock.withLock {
-            if (packet.isConfig) {
-                queue.addFirst(packet)
-                notEmpty.signal()
-                return true
+    fun offer(packet: EncodedPacket): Boolean = lock.withLock {
+        if (packet.isConfig) {
+            latestConfig = packet
+            configPending = true
+            notEmpty.signal()
+            return true
+        }
+
+        if (packet.isKeyFrame) {
+            val removed = queue.size
+            if (removed > 0) {
+                queue.clear()
+                droppedCount.addAndGet(removed.toLong())
             }
-
-            if (packet.isKeyFrame) {
-                val removed = queue.size
-                if (removed > 0) {
-                    queue.clear()
-                    droppedCount.addAndGet(removed.toLong())
-                }
-                consecutiveDrops = 0
-                queue.addLast(packet)
-                notEmpty.signal()
-                return true
-            }
-
+            consecutiveDrops = 0
+        } else {
             val nowNs = System.nanoTime()
             val maxAgeNs = TimeUnit.MILLISECONDS.toNanos(maxFrameAgeMs)
             val iter = queue.iterator()
             while (iter.hasNext()) {
                 val item = iter.next()
-                if (!item.isConfig && !item.isKeyFrame && (nowNs - item.capturedAtNs) > maxAgeNs) {
+                if (nowNs - item.capturedAtNs > maxAgeNs) {
                     iter.remove()
                     droppedCount.incrementAndGet()
                     consecutiveDrops++
                 }
             }
+        }
 
-            while (queue.size >= maxFrames) {
-                val oldest = queue.pollFirst() ?: break
-                if (oldest.isConfig) {
-                    queue.addFirst(oldest)
-                    break
-                }
-                droppedCount.incrementAndGet()
-                consecutiveDrops++
-            }
+        while (queue.size >= maxFrames.coerceAtLeast(1)) {
+            queue.pollFirst()
+            droppedCount.incrementAndGet()
+            consecutiveDrops++
+        }
+        if (consecutiveDrops >= idrDropThreshold) {
+            idrRequestedFlag = true
+            consecutiveDrops = 0
+        }
+        queue.addLast(packet)
+        notEmpty.signal()
+        true
+    }
 
+    fun poll(timeoutMs: Long = 50L): EncodedPacket? = lock.withLock {
+        if (configPending) {
+            configPending = false
+            return latestConfig
+        }
+        if (queue.isEmpty()) notEmpty.await(timeoutMs, TimeUnit.MILLISECONDS)
+        if (configPending) {
+            configPending = false
+            return latestConfig
+        }
+        val packet = queue.pollFirst() ?: return null
+        val ageMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - packet.capturedAtNs)
+        if (!packet.isKeyFrame && ageMs > maxFrameAgeMs) {
+            droppedCount.incrementAndGet()
+            consecutiveDrops++
             if (consecutiveDrops >= idrDropThreshold) {
                 idrRequestedFlag = true
                 consecutiveDrops = 0
             }
-
-            queue.addLast(packet)
-            notEmpty.signal()
-            return true
+            return null
         }
+        packet
     }
 
-    fun poll(timeoutMs: Long = 50L): EncodedPacket? {
-        lock.withLock {
-            if (queue.isEmpty()) {
-                notEmpty.await(timeoutMs, TimeUnit.MILLISECONDS)
-            }
-            val pkt = queue.pollFirst() ?: return null
-            val ageMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - pkt.capturedAtNs)
-            if (!pkt.isConfig && !pkt.isKeyFrame && ageMs > maxFrameAgeMs) {
-                droppedCount.incrementAndGet()
-                consecutiveDrops++
-                if (consecutiveDrops >= idrDropThreshold) {
-                    idrRequestedFlag = true
-                    consecutiveDrops = 0
-                }
-                return null
-            }
-            return pkt
-        }
+    fun consumeIdrRequest(): Boolean = lock.withLock {
+        val requested = idrRequestedFlag
+        idrRequestedFlag = false
+        requested
     }
 
-    fun consumeIdrRequest(): Boolean {
-        lock.withLock {
-            val req = idrRequestedFlag
-            idrRequestedFlag = false
-            return req
-        }
-    }
-
-    fun size(): Int = lock.withLock { queue.size }
-
+    fun size(): Int = lock.withLock { queue.size + if (configPending) 1 else 0 }
     fun totalDropped(): Long = droppedCount.get()
 
-    fun clear() {
-        lock.withLock {
-            queue.clear()
-            consecutiveDrops = 0
-            idrRequestedFlag = false
-            notEmpty.signalAll()
-        }
+    fun clear() = lock.withLock {
+        queue.clear()
+        latestConfig = null
+        configPending = false
+        consecutiveDrops = 0
+        idrRequestedFlag = false
+        notEmpty.signalAll()
     }
 }
