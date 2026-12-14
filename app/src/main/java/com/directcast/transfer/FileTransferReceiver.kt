@@ -10,6 +10,7 @@ import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.File
 import java.net.ServerSocket
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
 class FileTransferReceiver(
@@ -56,7 +57,7 @@ class FileTransferReceiver(
         val rawName = String(nameBytes, Charsets.UTF_8)
         val name = File(rawName).name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(180).ifBlank { "DirectCast_file" }
         val size = input.readLong()
-        require(size in 1..MAX_FILE_BYTES) { "Недопустимый размер файла: $size" }
+        require(size in 0..MAX_FILE_BYTES) { "Недопустимый размер файла: $size" }
 
         val extension = name.substringAfterLast('.', "").lowercase()
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
@@ -74,14 +75,19 @@ class FileTransferReceiver(
                 val buffer = ByteArray(256 * 1024)
                 var remaining = size
                 var received = 0L
+                val digest = MessageDigest.getInstance("SHA-256")
                 while (remaining > 0) {
                     val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                     if (count < 0) throw IllegalStateException("Соединение оборвалось: $received из $size байт")
                     out.write(buffer, 0, count)
+                    digest.update(buffer, 0, count)
                     remaining -= count
                     received += count
                 }
             }
+            val expectedDigest = ByteArray(32)
+            DataInputStream(BufferedInputStream(socket.getInputStream())).readFully(expectedDigest)
+            require(MessageDigest.isEqual(expectedDigest, digest.digest())) { "Контрольная сумма файла не совпала" }
             context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
             onStatus("Файл сохранён: $name (${size / 1024} КБ), папка Download/DirectCast")
         } catch (e: Exception) {
