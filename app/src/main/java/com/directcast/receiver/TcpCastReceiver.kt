@@ -122,6 +122,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         } catch (_: Exception) { }
     }
 
+    @Synchronized
     private fun releaseAudio() {
         val old = audioTrack
         audioTrack = null
