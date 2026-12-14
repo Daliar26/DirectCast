@@ -10,7 +10,9 @@ data class ConfiguredEncoder(
     val codec: MediaCodec,
     val inputSurface: Surface,
     val codecName: String,
-    val bitrateMode: Int
+    val bitrateMode: Int,
+    val width: Int,
+    val height: Int
 )
 
 object H264EncoderFactory {
@@ -72,7 +74,7 @@ object H264EncoderFactory {
                             val surface = codec.createInputSurface()
                             inputSurface = surface
                             codec.start()
-                            return ConfiguredEncoder(codec, surface, codecName, mode)
+                            return ConfiguredEncoder(codec, surface, codecName, mode, w, h)
                         } catch (e: MediaCodec.CodecException) {
                             lastError = e
                             try { inputSurface?.release() } catch (_: Exception) { }
