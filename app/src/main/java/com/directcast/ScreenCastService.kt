@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import com.directcast.sender.stream.TcpCastSender
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ScreenCastService : Service() {
     companion object {
@@ -30,6 +31,7 @@ class ScreenCastService : Service() {
     private var display: VirtualDisplay? = null
     private var sender: TcpCastSender? = null
     private var socket: Socket? = null
+    private val startRequested = AtomicBoolean(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -45,7 +47,9 @@ class ScreenCastService : Service() {
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else startForeground(1, notification)
-        Thread({ startStreaming(intent) }, "DirectCast-Connect").start()
+        if (startRequested.compareAndSet(false, true)) {
+            Thread({ startStreaming(intent) }, "DirectCast-Connect").start()
+        }
         return START_NOT_STICKY
     }
 
