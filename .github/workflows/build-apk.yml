@@ -35,7 +35,7 @@ jobs:
           chmod +x ./gradlew
 
       - name: Decode release keystore if configured
-        if: ${{ secrets.DIRECTCAST_KEYSTORE_B64 != '' }}
+        if: env.DIRECTCAST_KEYSTORE_B64 != ''
         env:
           DIRECTCAST_KEYSTORE_B64: ${{ secrets.DIRECTCAST_KEYSTORE_B64 }}
         run: |
