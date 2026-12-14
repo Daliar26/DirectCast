@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
+import android.net.wifi.WifiManager
 import android.content.pm.PackageManager
 import android.view.Gravity
 import android.view.SurfaceHolder
@@ -160,7 +161,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun startDiscoveryResponder() {
         io.execute {
+            var multicastLock: WifiManager.MulticastLock? = null
             try {
+                val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+                multicastLock = wifi.createMulticastLock("DirectCastDiscovery").apply { setReferenceCounted(false); acquire() }
                 val socket = DatagramSocket(NetworkUtils.DISCOVERY_PORT, InetAddress.getByName("0.0.0.0"))
                 socket.broadcast = true
                 discoverySocket = socket
@@ -175,6 +179,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Exception) { }
+            finally { try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) { } }
         }
     }
 
