@@ -197,7 +197,7 @@ class TcpCastSender(
                 fps = actualFps,
                 bitrateKbps = actualBitrateKbps,
                 targetBitrateKbps = abrController.currentBitrateBps / 1000,
-                rttMs = lastWriteMs.get(),
+                writeMs = lastWriteMs.get(),
                 droppedFrames = frameQueue.totalDropped(),
                 queueDepth = frameQueue.size()
             )
