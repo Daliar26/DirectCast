@@ -47,6 +47,7 @@ object H264EncoderFactory {
                 for (mode in bitrateModes) {
                     for (profile in profiles) {
                         var codec: MediaCodec? = null
+                        var inputSurface: Surface? = null
                         try {
                             val format = MediaFormat.createVideoFormat(MIME_AVC, w, h).apply {
                                 setInteger(
@@ -68,18 +69,22 @@ object H264EncoderFactory {
 
                             codec = MediaCodec.createByCodecName(codecName)
                             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                            val surface = codec.createInputSurface()
+                            inputSurface = codec.createInputSurface()
                             codec.start()
-                            return ConfiguredEncoder(codec, surface, codecName, mode)
+                            return ConfiguredEncoder(codec, inputSurface, codecName, mode)
                         } catch (e: MediaCodec.CodecException) {
                             lastError = e
-                            codec?.release()
+                            try { inputSurface?.release() } catch (_: Exception) { }
+                            try { codec?.stop() } catch (_: Exception) { }
+                            try { codec?.release() } catch (_: Exception) { }
                             if (e.errorCode == ERROR_UNSUPPORTED_CONFIG) {
                                 continue
                             }
                         } catch (e: Exception) {
                             lastError = e
-                            codec?.release()
+                            try { inputSurface?.release() } catch (_: Exception) { }
+                            try { codec?.stop() } catch (_: Exception) { }
+                            try { codec?.release() } catch (_: Exception) { }
                         }
                     }
                 }
