@@ -102,12 +102,12 @@ class ScreenCastService : Service() {
     override fun onDestroy() {
         try { display?.release() } catch (_: Exception) { }
         display = null
+        try { socket?.close() } catch (_: Exception) { }
+        socket = null
         try { sender?.stop() } catch (_: Exception) { }
         sender = null
         try { projection?.stop() } catch (_: Exception) { }
         projection = null
-        try { socket?.close() } catch (_: Exception) { }
-        socket = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
