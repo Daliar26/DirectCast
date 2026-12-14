@@ -53,20 +53,22 @@ class TcpCastSender(
 
     fun stop() {
         running.set(false)
-        encoderThread?.join(500L)
-        senderThread?.join(500L)
-        telemetryThread?.join(500L)
         frameQueue.clear()
+        encoderThread?.interrupt()
+        senderThread?.interrupt()
+        telemetryThread?.interrupt()
+        try { encoderThread?.join(1500L) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        try { senderThread?.join(1500L) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        try { telemetryThread?.join(1500L) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
 
-        try {
-            configured?.codec?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            configured?.codec?.release()
-        } catch (_: Exception) {
-        }
+        val old = configured
         configured = null
+        try { old?.codec?.stop() } catch (_: Exception) { }
+        try { old?.codec?.release() } catch (_: Exception) { }
+        try { old?.inputSurface?.release() } catch (_: Exception) { }
+        encoderThread = null
+        senderThread = null
+        telemetryThread = null
     }
 
     private fun drainEncoder(codec: MediaCodec) {
