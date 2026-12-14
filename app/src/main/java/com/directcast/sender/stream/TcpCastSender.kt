@@ -22,6 +22,9 @@ class TcpCastSender(
     private val lastWriteMs = AtomicLong(0L)
 
     private var configured: ConfiguredEncoder? = null
+
+    val outputWidth: Int get() = configured?.width ?: width
+    val outputHeight: Int get() = configured?.height ?: height
     private var encoderThread: Thread? = null
     private var senderThread: Thread? = null
     private var telemetryThread: Thread? = null
