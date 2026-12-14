@@ -11,7 +11,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,20 +23,23 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
 
       - name: Generate Gradle Wrapper if missing
         run: |
           if [ ! -f "./gradlew" ]; then
-            gradle wrapper --gradle-version 8.7
+            gradle wrapper --gradle-version 8.9
           fi
           chmod +x ./gradlew
 
-      - name: Decode release keystore if secrets are configured
-        if: env.DIRECTCAST_KEYSTORE_B64 != ''
+      - name: Decode release keystore if configured
+        if: ${{ secrets.DIRECTCAST_KEYSTORE_B64 != '' }}
         env:
           DIRECTCAST_KEYSTORE_B64: ${{ secrets.DIRECTCAST_KEYSTORE_B64 }}
         run: |
-          echo "$DIRECTCAST_KEYSTORE_B64" | base64 -d > release.keystore
+          printf '%s' "$DIRECTCAST_KEYSTORE_B64" | base64 --decode > release.keystore
 
       - name: Build APK
         env:
@@ -56,6 +58,7 @@ jobs:
         run: |
           mkdir -p dist
           find app/build/outputs/apk -type f -name "*.apk" -exec cp -v {} dist/ \;
+          test -n "$(find dist -maxdepth 1 -name '*.apk' -print -quit)"
           ls -lh dist/
 
       - name: Upload APK artifact
@@ -65,8 +68,8 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
-      - name: Publish APK to rolling release on branch push
-        if: "!startsWith(github.ref, 'refs/tags/')"
+      - name: Publish APK to rolling release
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
@@ -74,4 +77,4 @@ jobs:
           body: "Automated build from commit ${{ github.sha }} (run #${{ github.run_number }})."
           files: dist/*.apk
           prerelease: true
-          make_latest: "false"
+          make_latest: false
