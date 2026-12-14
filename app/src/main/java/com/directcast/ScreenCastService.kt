@@ -15,6 +15,8 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import com.directcast.sender.stream.TcpCastSender
+import com.directcast.sender.stream.AudioPlaybackSender
+import android.content.pm.PackageManager
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,6 +32,7 @@ class ScreenCastService : Service() {
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var sender: TcpCastSender? = null
+    private var audioSender: AudioPlaybackSender? = null
     private var socket: Socket? = null
     private val startRequested = AtomicBoolean(false)
 
@@ -82,6 +85,15 @@ class ScreenCastService : Service() {
             val stream = TcpCastSender(socket!!.getOutputStream(), width, height, 30, 3_000_000)
             sender = stream
             val inputSurface = stream.start()
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                try {
+                    audioSender = AudioPlaybackSender(activeProjection, socket!!.getOutputStream()).also { it.start() }
+                } catch (audioError: Exception) {
+                    android.os.Handler(mainLooper).post {
+                        android.widget.Toast.makeText(this, "Звук недоступен: ${audioError.message}", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
             display = activeProjection.createVirtualDisplay(
                 "DirectCast-Capture", stream.outputWidth, stream.outputHeight, metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, inputSurface, null, null
@@ -100,6 +112,8 @@ class ScreenCastService : Service() {
     override fun onDestroy() {
         try { display?.release() } catch (_: Exception) { }
         display = null
+        try { audioSender?.stop() } catch (_: Exception) { }
+        audioSender = null
         try { socket?.close() } catch (_: Exception) { }
         socket = null
         try { sender?.stop() } catch (_: Exception) { }
