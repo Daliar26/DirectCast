@@ -129,8 +129,12 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         val config = codecConfig ?: return
         val surface = outputSurface ?: return
         try {
+            val nals = splitAnnexBNals(config)
+            val sps = nals.firstOrNull { nalType(it) == 7 }
+            val pps = nals.firstOrNull { nalType(it) == 8 }
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, videoWidth, videoHeight).apply {
-                setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(config))
+                setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(sps ?: config))
+                if (pps != null) setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(pps))
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_PACKET)
             }
             val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -142,6 +146,42 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
             onStatus("Не удалось запустить H.264 декодер: ${e.message}")
             releaseDecoder()
         }
+    }
+
+    private fun splitAnnexBNals(data: ByteArray): List<ByteArray> {
+        fun startCode(index: Int): Int {
+            if (index + 3 < data.size && data[index] == 0.toByte() &&
+                data[index + 1] == 0.toByte() && data[index + 2] == 0.toByte() &&
+                data[index + 3] == 1.toByte()) return 4
+            if (index + 2 < data.size && data[index] == 0.toByte() &&
+                data[index + 1] == 0.toByte() && data[index + 2] == 1.toByte()) return 3
+            return 0
+        }
+        val starts = mutableListOf<Pair<Int, Int>>()
+        var i = 0
+        while (i < data.size - 2) {
+            val size = startCode(i)
+            if (size > 0) {
+                starts.add(i to size)
+                i += size
+            } else i++
+        }
+        if (starts.isEmpty()) return listOf(data)
+        return starts.mapIndexedNotNull { index, item ->
+            val end = if (index + 1 < starts.size) starts[index + 1].first else data.size
+            if (end > item.first) data.copyOfRange(item.first, end) else null
+        }
+    }
+
+    private fun nalType(nal: ByteArray): Int {
+        val headerIndex = when {
+            nal.size >= 5 && nal[0] == 0.toByte() && nal[1] == 0.toByte() &&
+                nal[2] == 0.toByte() && nal[3] == 1.toByte() -> 4
+            nal.size >= 4 && nal[0] == 0.toByte() && nal[1] == 0.toByte() &&
+                nal[2] == 1.toByte() -> 3
+            else -> 0
+        }
+        return if (headerIndex < nal.size) nal[headerIndex].toInt() and 0x1f else -1
     }
 
     private fun readLong(bytes: ByteArray, offset: Int): Long {
