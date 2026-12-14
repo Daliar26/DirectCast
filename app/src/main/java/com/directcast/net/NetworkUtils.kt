@@ -30,7 +30,7 @@ object NetworkUtils {
                 val response = DatagramPacket(buf, buf.size)
                 socket.receive(response)
                 val reply = String(response.data, response.offset, response.length, Charsets.UTF_8)
-                if (reply != "DIRECTCAST_RECEIVER_V1") null else response.address?.hostAddress
+                if (reply != "DIRECTCAST_RECEIVER_V1" || response.port != DISCOVERY_PORT) null else response.address?.hostAddress
             }
         } catch (_: SocketTimeoutException) {
             null
