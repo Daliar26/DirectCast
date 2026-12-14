@@ -110,8 +110,8 @@ class MainActivity : AppCompatActivity() {
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { receiver?.setSurface(holder.surface) }
             override fun surfaceDestroyed(holder: SurfaceHolder) { receiver?.setSurface(null) }
         })
-        root.addView(surfaceView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        setContentView(ScrollView(this).apply { addView(root) })
+        root.addView(surfaceView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 320))
+        setContentView(root)
     }
 
     private fun startReceiver() {
