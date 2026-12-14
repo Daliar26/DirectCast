@@ -95,7 +95,7 @@ class ScreenCastService : Service() {
                         val length = input.readInt()
                         if (length < 0 || length > 1024) break
                         if (type == 5 && length == 0) stream.requestSyncFrame()
-                        else if (length > 0) input.skipBytes(length)
+                        else if (length > 0) input.readFully(ByteArray(length))
                     }
                 } catch (_: Exception) { }
             }, "DirectCast-Control").apply { start() }
