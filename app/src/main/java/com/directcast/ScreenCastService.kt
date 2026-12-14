@@ -19,6 +19,7 @@ import com.directcast.sender.stream.AudioPlaybackSender
 import android.content.pm.PackageManager
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.io.DataInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 class ScreenCastService : Service() {
@@ -34,6 +35,7 @@ class ScreenCastService : Service() {
     private var sender: TcpCastSender? = null
     private var audioSender: AudioPlaybackSender? = null
     private var socket: Socket? = null
+    private var controlThread: Thread? = null
     private val startRequested = AtomicBoolean(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -85,6 +87,18 @@ class ScreenCastService : Service() {
             val stream = TcpCastSender(socket!!.getOutputStream(), width, height, 30, 3_000_000)
             sender = stream
             val inputSurface = stream.start()
+            controlThread = Thread({
+                try {
+                    val input = DataInputStream(socket!!.getInputStream())
+                    while (!Thread.currentThread().isInterrupted && !socket!!.isClosed) {
+                        val type = input.readUnsignedByte()
+                        val length = input.readInt()
+                        if (length < 0 || length > 1024) break
+                        if (type == 5 && length == 0) stream.requestSyncFrame()
+                        else if (length > 0) input.skipBytes(length)
+                    }
+                } catch (_: Exception) { }
+            }, "DirectCast-Control").apply { start() }
             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 try {
                     audioSender = AudioPlaybackSender(activeProjection, socket!!.getOutputStream()).also { it.start() }
@@ -112,6 +126,8 @@ class ScreenCastService : Service() {
     override fun onDestroy() {
         try { display?.release() } catch (_: Exception) { }
         display = null
+        try { controlThread?.interrupt() } catch (_: Exception) { }
+        controlThread = null
         try { audioSender?.stop() } catch (_: Exception) { }
         audioSender = null
         try { socket?.close() } catch (_: Exception) { }
