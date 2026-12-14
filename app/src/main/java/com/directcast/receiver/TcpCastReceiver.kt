@@ -5,6 +5,7 @@ import android.media.MediaFormat
 import android.view.Surface
 import java.io.BufferedInputStream
 import java.io.DataInputStream
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,25 +28,26 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
     @Volatile private var videoWidth = 1280
     @Volatile private var videoHeight = 720
 
+    @Synchronized
     fun setSurface(surface: Surface?) {
         outputSurface = surface
-        if (surface != null && codecConfig != null && decoder == null) tryStartDecoder()
+        if (surface == null) releaseDecoder() else if (surface.isValid && codecConfig != null && decoder == null) tryStartDecoder()
     }
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
         Thread({
             try {
-                server = ServerSocket(PORT)
-                server!!.reuseAddress = true
+                val listening = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(PORT)) }
+                server = listening
                 onStatus("Приёмник готов. Порт $PORT открыт.")
                 while (running.get()) {
-                    val accepted = server!!.accept()
+                    val accepted = listening.accept()
                     client = accepted
                     accepted.tcpNoDelay = true
                     onStatus("Подключён отправитель: ${accepted.inetAddress.hostAddress}")
                     receiveLoop(accepted)
-                    releaseDecoder()
+                    releaseDecoder(clearConfig = true)
                     try { accepted.close() } catch (_: Exception) { }
                     client = null
                     if (running.get()) onStatus("Соединение завершено. Ожидание повторного подключения…")
@@ -54,7 +56,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                 if (running.get()) onStatus("Ошибка приёмника: ${e.message}")
             } finally {
                 running.set(false)
-                releaseDecoder()
+                releaseDecoder(clearConfig = true)
             }
         }, "DirectCast-TcpReceiver").start()
     }
@@ -83,6 +85,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         }
     }
 
+    @Synchronized
     private fun handleVideoPacket(payload: ByteArray) {
         if (payload.size < 9) return
         val ptsUs = readLong(payload, 0)
@@ -103,14 +106,18 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         try {
             val index = codec.dequeueInputBuffer(10_000)
             if (index >= 0) {
-                val buffer = codec.getInputBuffer(index) ?: return
-                buffer.clear()
-                if (data.size > buffer.remaining()) {
+                val buffer = codec.getInputBuffer(index)
+                if (buffer == null) {
                     codec.queueInputBuffer(index, 0, 0, ptsUs, 0)
-                    return
+                } else {
+                    buffer.clear()
+                    if (data.size > buffer.remaining()) {
+                        codec.queueInputBuffer(index, 0, 0, ptsUs, 0)
+                        return
+                    }
+                    buffer.put(data)
+                    codec.queueInputBuffer(index, 0, data.size, ptsUs, if (isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 }
-                buffer.put(data)
-                codec.queueInputBuffer(index, 0, data.size, ptsUs, if (isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             }
             val info = MediaCodec.BufferInfo()
             var out = codec.dequeueOutputBuffer(info, 0)
@@ -124,6 +131,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         }
     }
 
+    @Synchronized
     private fun tryStartDecoder() {
         if (decoder != null) return
         val config = codecConfig ?: return
@@ -190,18 +198,19 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         return result
     }
 
-    private fun releaseDecoder() {
+    @Synchronized
+    private fun releaseDecoder(clearConfig: Boolean = false) {
         val old = decoder
         decoder = null
         try { old?.stop() } catch (_: Exception) { }
         try { old?.release() } catch (_: Exception) { }
-        codecConfig = null
+        if (clearConfig) codecConfig = null
     }
 
     fun stop() {
         running.set(false)
         try { client?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
-        releaseDecoder()
+        releaseDecoder(clearConfig = true)
     }
 }
