@@ -22,6 +22,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         private const val TELEMETRY_PACKET = 2
         private const val STREAM_INFO_PACKET = 3
     private const val AUDIO_PACKET = 4
+    private const val CONTROL_REQUEST_KEYFRAME = 5
     }
 
     private val running = AtomicBoolean(false)
