@@ -63,6 +63,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
             } finally {
                 running.set(false)
                 releaseDecoder(clearConfig = true)
+                releaseAudio()
             }
         }, "DirectCast-TcpReceiver").start()
     }
