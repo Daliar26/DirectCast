@@ -1,0 +1,186 @@
+package com.directcast.sender.stream
+
+import android.media.MediaCodec
+import android.view.Surface
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+class TcpCastSender(
+    private val outputStream: OutputStream,
+    private val width: Int,
+    private val height: Int,
+    private val fps: Int = 30,
+    initialBitrateBps: Int = 4_000_000
+) {
+    private val running = AtomicBoolean(false)
+    private val frameQueue = BoundedFrameQueue(maxFrames = 4, maxFrameAgeMs = 120L, idrDropThreshold = 2)
+    private val abrController = AdaptiveBitrateController(initialBitrateBps = initialBitrateBps)
+
+    private val sentFrames = AtomicLong(0L)
+    private val sentBytes = AtomicLong(0L)
+    private val lastRttMs = AtomicLong(0L)
+
+    private var configured: ConfiguredEncoder? = null
+    private var encoderThread: Thread? = null
+    private var senderThread: Thread? = null
+    private var telemetryThread: Thread? = null
+
+    fun start(): Surface {
+        if (running.getAndSet(true)) {
+            return configured?.inputSurface ?: error("Encoder not initialized")
+        }
+        val enc = H264EncoderFactory.createWithFallback(
+            width = width,
+            height = height,
+            fps = fps,
+            bitrateBps = abrController.currentBitrateBps
+        )
+        configured = enc
+
+        encoderThread = Thread({ drainEncoder(enc.codec) }, "DirectCast-Encoder").apply { start() }
+        senderThread = Thread({ sendLoop() }, "DirectCast-TcpSender").apply { start() }
+        telemetryThread = Thread({ telemetryLoop() }, "DirectCast-Telemetry").apply { start() }
+
+        return enc.inputSurface
+    }
+
+    fun stop() {
+        running.set(false)
+        encoderThread?.join(500L)
+        senderThread?.join(500L)
+        telemetryThread?.join(500L)
+        frameQueue.clear()
+
+        try {
+            configured?.codec?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            configured?.codec?.release()
+        } catch (_: Exception) {
+        }
+        configured = null
+    }
+
+    private fun drainEncoder(codec: MediaCodec) {
+        val bufferInfo = MediaCodec.BufferInfo()
+        while (running.get()) {
+            if (frameQueue.consumeIdrRequest()) {
+                abrController.requestSyncFrame(codec)
+            }
+
+            val outIndex = try {
+                codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+            } catch (_: IllegalStateException) {
+                break
+            }
+
+            if (outIndex >= 0) {
+                val outBuffer = codec.getOutputBuffer(outIndex)
+                if (outBuffer != null && bufferInfo.size > 0) {
+                    outBuffer.position(bufferInfo.offset)
+                    outBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                    val data = ByteArray(bufferInfo.size)
+                    outBuffer.get(data)
+
+                    val isKey = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                    val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+
+                    frameQueue.offer(
+                        EncodedPacket(
+                            ptsUs = bufferInfo.presentationTimeUs,
+                            isKeyFrame = isKey,
+                            isConfig = isConfig,
+                            capturedAtNs = System.nanoTime(),
+                            payload = data
+                        )
+                    )
+                }
+                try {
+                    codec.releaseOutputBuffer(outIndex, false)
+                } catch (_: IllegalStateException) {
+                    break
+                }
+            }
+        }
+    }
+
+    private fun sendLoop() {
+        while (running.get()) {
+            val pkt = frameQueue.poll(50L) ?: continue
+            val wire = wrapVideoPacket(pkt)
+            val t0 = System.nanoTime()
+            try {
+                synchronized(outputStream) {
+                    outputStream.write(wire)
+                    outputStream.flush()
+                }
+            } catch (_: Exception) {
+                running.set(false)
+                break
+            }
+            val writeMs = maxOf(1L, (System.nanoTime() - t0) / 1_000_000L)
+            lastRttMs.set(writeMs)
+            sentFrames.incrementAndGet()
+            sentBytes.addAndGet(wire.size.toLong())
+
+            abrController.onFrameSent(
+                codec = configured?.codec,
+                writeDurationMs = writeMs,
+                totalDroppedFrames = frameQueue.totalDropped(),
+                queueDepth = frameQueue.size()
+            )
+
+            if (frameQueue.consumeIdrRequest()) {
+                abrController.requestSyncFrame(configured?.codec)
+            }
+        }
+    }
+
+    private fun telemetryLoop() {
+        var prevFrames = 0L
+        var prevBytes = 0L
+        var prevTimeMs = System.currentTimeMillis()
+
+        while (running.get()) {
+            try {
+                Thread.sleep(1000L)
+            } catch (_: InterruptedException) {
+                break
+            }
+            if (!running.get()) break
+
+            val nowMs = System.currentTimeMillis()
+            val dtSec = maxOf(0.1f, (nowMs - prevTimeMs) / 1000f)
+            val curFrames = sentFrames.get()
+            val curBytes = sentBytes.get()
+
+            val actualFps = (curFrames - prevFrames) / dtSec
+            val actualBitrateKbps = (((curBytes - prevBytes) * 8f) / 1000f / dtSec).toInt()
+
+            prevFrames = curFrames
+            prevBytes = curBytes
+            prevTimeMs = nowMs
+
+            val stats = TelemetryStats(
+                fps = actualFps,
+                bitrateKbps = actualBitrateKbps,
+                targetBitrateKbps = abrController.currentBitrateBps / 1000,
+                rttMs = lastRttMs.get(),
+                droppedFrames = frameQueue.totalDropped(),
+                queueDepth = frameQueue.size()
+            )
+
+            try {
+                synchronized(outputStream) {
+                    outputStream.write(stats.toWireBytes())
+                    outputStream.flush()
+                }
+            } catch (_: Exception) {
+                running.set(false)
+                break
+            }
+        }
+    }
+}
