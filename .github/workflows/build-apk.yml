@@ -27,12 +27,12 @@ jobs:
           accept-android-sdk-licenses: true
           packages: "platform-tools platforms;android-34 build-tools;34.0.0"
 
-      - name: Generate Gradle Wrapper if missing
+      - name: Install pinned Gradle 8.9
         run: |
-          if [ ! -f "./gradlew" ]; then
-            gradle wrapper --gradle-version 8.9
-          fi
-          chmod +x ./gradlew
+          curl --retry 3 --retry-delay 2 -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle-8.9-bin.zip
+          unzip -q /tmp/gradle-8.9-bin.zip -d /opt
+          echo "/opt/gradle-8.9/bin" >> "$GITHUB_PATH"
+          /opt/gradle-8.9/bin/gradle --version
 
       - name: Decode release keystore if configured
         if: env.DIRECTCAST_KEYSTORE_B64 != ''
@@ -49,9 +49,9 @@ jobs:
           DIRECTCAST_KEY_PASS: ${{ secrets.DIRECTCAST_KEY_PASS }}
         run: |
           if [ -n "$DIRECTCAST_KEYSTORE_PATH" ]; then
-            ./gradlew assembleRelease --stacktrace
+            gradle --no-daemon assembleRelease --stacktrace
           else
-            ./gradlew assembleDebug --stacktrace
+            gradle --no-daemon assembleDebug --stacktrace
           fi
 
       - name: Collect APK files
