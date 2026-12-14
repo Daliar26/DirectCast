@@ -13,6 +13,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.ArrayAdapter
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.directcast.net.NetworkUtils
@@ -28,6 +30,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var ipInput: EditText
     private lateinit var surfaceView: SurfaceView
+    private lateinit var qualitySpinner: Spinner
     private val io = Executors.newCachedThreadPool()
     private var receiver: TcpCastReceiver? = null
     private var fileReceiver: FileTransferReceiver? = null
@@ -66,6 +69,11 @@ class MainActivity : AppCompatActivity() {
             setSingleLine(true)
         }
         root.addView(ipInput, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        qualitySpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("720p · 30 FPS", "1080p · 30 FPS", "1080p · 60 FPS"))
+            setSelection(1)
+        }
+        root.addView(qualitySpinner, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
             text = "Найти приёмник в сети"
             setOnClickListener {
@@ -214,6 +222,7 @@ class MainActivity : AppCompatActivity() {
                     putExtra(ScreenCastService.EXTRA_RESULT_CODE, resultCode)
                     putExtra(ScreenCastService.EXTRA_RESULT_DATA, data)
                     putExtra(ScreenCastService.EXTRA_HOST, ip)
+                    putExtra(ScreenCastService.EXTRA_QUALITY_MODE, qualitySpinner.selectedItemPosition)
                 }
                 androidx.core.content.ContextCompat.startForegroundService(this, intent)
                 status.text = "Запуск трансляции на $ip…"
