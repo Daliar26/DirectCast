@@ -29,7 +29,8 @@ object NetworkUtils {
                 val buf = ByteArray(256)
                 val response = DatagramPacket(buf, buf.size)
                 socket.receive(response)
-                response.address?.hostAddress
+                val reply = String(response.data, response.offset, response.length, Charsets.UTF_8)
+                if (reply != "DIRECTCAST_RECEIVER_V1") null else response.address?.hostAddress
             }
         } catch (_: SocketTimeoutException) {
             null
