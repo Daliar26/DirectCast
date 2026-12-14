@@ -73,6 +73,10 @@ class TcpCastSender(
         return enc.inputSurface
     }
 
+    fun requestSyncFrame() {
+        abrController.requestSyncFrame(configured?.codec)
+    }
+
     fun stop() {
         running.set(false)
         frameQueue.clear()
