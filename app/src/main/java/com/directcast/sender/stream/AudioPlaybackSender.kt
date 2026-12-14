@@ -4,7 +4,6 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import java.io.OutputStream
 import java.nio.ByteBuffer
@@ -71,12 +70,12 @@ class AudioPlaybackSender(
             catch (_: Exception) { break }
             if (count <= 0) continue
             val ptsUs = System.nanoTime() / 1000L
-            val packet = ByteBuffer.allocate(1 + 4 + 8 + count)
+            val packet = ByteBuffer.allocate(1 + 4 + 8 + alignedCount)
                 .order(ByteOrder.BIG_ENDIAN)
                 .put(PACKET_TYPE.toByte())
-                .putInt(8 + count)
+                .putInt(8 + alignedCount)
                 .putLong(ptsUs)
-                .put(buffer, 0, count)
+                .put(buffer, 0, alignedCount)
                 .array()
             try {
                 synchronized(output) {
