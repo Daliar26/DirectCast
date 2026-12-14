@@ -69,9 +69,10 @@ object H264EncoderFactory {
 
                             codec = MediaCodec.createByCodecName(codecName)
                             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                            inputSurface = codec.createInputSurface()
+                            val surface = codec.createInputSurface()
+                            inputSurface = surface
                             codec.start()
-                            return ConfiguredEncoder(codec, inputSurface, codecName, mode)
+                            return ConfiguredEncoder(codec, surface, codecName, mode)
                         } catch (e: MediaCodec.CodecException) {
                             lastError = e
                             try { inputSurface?.release() } catch (_: Exception) { }
