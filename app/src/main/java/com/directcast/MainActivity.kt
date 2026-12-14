@@ -1,0 +1,169 @@
+package com.directcast
+
+import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Bundle
+import android.view.Gravity
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import com.directcast.net.NetworkUtils
+import com.directcast.receiver.TcpCastReceiver
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.concurrent.Executors
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var status: TextView
+    private lateinit var ipInput: EditText
+    private lateinit var surfaceView: SurfaceView
+    private val io = Executors.newCachedThreadPool()
+    private var receiver: TcpCastReceiver? = null
+    private var discoverySocket: DatagramSocket? = null
+    private val projectionRequest = 4107
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        buildUi()
+        startDiscoveryResponder()
+    }
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(22, 24, 22, 18)
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        root.addView(TextView(this).apply {
+            text = "DirectCast"
+            textSize = 28f
+            gravity = Gravity.CENTER
+        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.addView(TextView(this).apply {
+            text = "Передача экрана между телефонами по локальной сети"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, 8, 0, 18)
+        })
+        ipInput = EditText(this).apply {
+            hint = "IP телефона-приёмника (192.168.1.20)"
+            singleLine = true
+        }
+        root.addView(ipInput, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.addView(Button(this).apply {
+            text = "Найти приёмник в сети"
+            setOnClickListener {
+                status.text = "Поиск устройства…"
+                io.execute {
+                    val found = NetworkUtils.discoverReceiverIp(1800)
+                    runOnUiThread {
+                        if (found != null) ipInput.setText(found)
+                        status.text = if (found == null) "Не найдено. Запустите приём на втором телефоне или введите IP вручную." else "Найден приёмник: $found"
+                    }
+                }
+            }
+        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.addView(Button(this).apply {
+            text = "Транслировать экран"
+            setOnClickListener {
+                val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
+                try {
+                    require(ip.isNotBlank())
+                    InetAddress.getByName(ip)
+                    val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    startActivityForResult(manager.createScreenCaptureIntent(), projectionRequest)
+                    status.text = "Ожидание разрешения на захват экрана…"
+                } catch (_: Exception) { status.text = "Укажите корректный IP приёмника." }
+            }
+        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.addView(Button(this).apply {
+            text = "Принимать трансляцию"
+            setOnClickListener { startReceiver() }
+        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.addView(Button(this).apply {
+            text = "Остановить"
+            setOnClickListener {
+                stopService(Intent(this@MainActivity, ScreenCastService::class.java))
+                receiver?.stop()
+                receiver = null
+                status.text = "Остановлено."
+            }
+        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        status = TextView(this).apply {
+            text = "Готово. Оба телефона должны быть в одной Wi-Fi сети."
+            textSize = 14f
+            setPadding(0, 14, 0, 12)
+        }
+        root.addView(status, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        surfaceView = SurfaceView(this)
+        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) { receiver?.setSurface(holder.surface) }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { receiver?.setSurface(holder.surface) }
+            override fun surfaceDestroyed(holder: SurfaceHolder) { receiver?.setSurface(null) }
+        })
+        root.addView(surfaceView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun startReceiver() {
+        if (receiver != null) return
+        receiver = TcpCastReceiver { message -> runOnUiThread { status.text = message } }.also {
+            if (surfaceView.holder.surface?.isValid == true) it.setSurface(surfaceView.holder.surface)
+            it.start()
+        }
+        status.text = "Приёмник запущен. Ожидание подключения на порту 5001…"
+    }
+
+    private fun startDiscoveryResponder() {
+        io.execute {
+            try {
+                val socket = DatagramSocket(NetworkUtils.DISCOVERY_PORT, InetAddress.getByName("0.0.0.0"))
+                socket.broadcast = true
+                discoverySocket = socket
+                val buffer = ByteArray(128)
+                while (!socket.isClosed) {
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    socket.receive(packet)
+                    val request = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                    if (request == NetworkUtils.PROBE_PAYLOAD && receiver != null) {
+                        val response = "DIRECTCAST_RECEIVER_V1".toByteArray(Charsets.UTF_8)
+                        socket.send(DatagramPacket(response, response.size, packet.address, packet.port))
+                    }
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
+    @Deprecated("Deprecated in Android API; retained for broad device compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == projectionRequest) {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
+                val intent = Intent(this, ScreenCastService::class.java).apply {
+                    putExtra(ScreenCastService.EXTRA_RESULT_CODE, resultCode)
+                    putExtra(ScreenCastService.EXTRA_RESULT_DATA, data)
+                    putExtra(ScreenCastService.EXTRA_HOST, ip)
+                }
+                androidx.core.content.ContextCompat.startForegroundService(this, intent)
+                status.text = "Запуск трансляции на $ip…"
+            } else status.text = "Разрешение на захват экрана не предоставлено."
+        }
+    }
+
+    override fun onDestroy() {
+        discoverySocket?.close()
+        receiver?.stop()
+        io.shutdownNow()
+        super.onDestroy()
+    }
+}
