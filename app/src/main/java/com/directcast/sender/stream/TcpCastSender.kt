@@ -45,6 +45,25 @@ class TcpCastSender(
             throw e
         }
         configured = enc
+        try {
+            val info = java.nio.ByteBuffer.allocate(13)
+                .put(3.toByte())
+                .putInt(8)
+                .putInt(enc.width)
+                .putInt(enc.height)
+                .array()
+            synchronized(outputStream) {
+                outputStream.write(info)
+                outputStream.flush()
+            }
+        } catch (e: Exception) {
+            configured = null
+            try { enc.codec.stop() } catch (_: Exception) { }
+            try { enc.codec.release() } catch (_: Exception) { }
+            try { enc.inputSurface.release() } catch (_: Exception) { }
+            running.set(false)
+            throw e
+        }
         running.set(true)
 
         encoderThread = Thread({ drainEncoder(enc.codec) }, "DirectCast-Encoder").apply { start() }
