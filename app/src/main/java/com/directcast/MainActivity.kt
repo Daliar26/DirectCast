@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
+import android.content.pm.PackageManager
 import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -29,6 +30,8 @@ class MainActivity : AppCompatActivity() {
     private var receiver: TcpCastReceiver? = null
     private var discoverySocket: DatagramSocket? = null
     private val projectionRequest = 4107
+    private val audioPermissionRequest = 4108
+    private var pendingCaptureIp: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,8 +82,10 @@ class MainActivity : AppCompatActivity() {
                 try {
                     require(ip.isNotBlank())
                     InetAddress.getByName(ip)
-                    val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    startActivityForResult(manager.createScreenCaptureIntent(), projectionRequest)
+                    pendingCaptureIp = ip
+                    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), audioPermissionRequest)
+                    } else launchProjectionConsent()
                     status.text = "Ожидание разрешения на захват экрана…"
                 } catch (_: Exception) { status.text = "Укажите корректный IP приёмника." }
             }
@@ -143,12 +148,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun launchProjectionConsent() {
+        val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        startActivityForResult(manager.createScreenCaptureIntent(), projectionRequest)
+        status.text = "Ожидание разрешения на захват экрана…"
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == audioPermissionRequest) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                launchProjectionConsent()
+            } else {
+                status.text = "Захват системного звука запрещён. Можно продолжить только с видео."
+                launchProjectionConsent()
+            }
+        }
+    }
     @Deprecated("Deprecated in Android API; retained for broad device compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == projectionRequest) {
             if (resultCode == Activity.RESULT_OK && data != null) {
-                val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
+                val ip = pendingCaptureIp ?: NetworkUtils.normalizeIpInput(ipInput.text.toString())
                 val intent = Intent(this, ScreenCastService::class.java).apply {
                     putExtra(ScreenCastService.EXTRA_RESULT_CODE, resultCode)
                     putExtra(ScreenCastService.EXTRA_RESULT_DATA, data)
