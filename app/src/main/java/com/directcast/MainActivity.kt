@@ -56,7 +56,7 @@ class MainActivity : AppCompatActivity() {
         })
         ipInput = EditText(this).apply {
             hint = "IP телефона-приёмника (192.168.1.20)"
-            singleLine = true
+            setSingleLine(true)
         }
         root.addView(ipInput, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
