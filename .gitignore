@@ -7,3 +7,5 @@ keystore.properties
 *.keystore
 .idea/
 .gemini_check_prompt.txt
+directcast_full_export.txt
+.ai_last_response.md
