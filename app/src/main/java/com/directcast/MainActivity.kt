@@ -154,7 +154,7 @@ class MainActivity : AppCompatActivity() {
             it.start()
         }
         if (fileReceiver == null) {
-            fileReceiver = FileTransferReceiver(this) { message -> runOnUiThread { status.text = message } }.also { it.start() }
+            fileReceiver = FileTransferReceiver(this, onStatus = { message -> runOnUiThread { status.text = message } }).also { it.start() }
         }
         status.text = "Приёмник запущен: экран — порт 5001, файлы — порт 5002."
     }
