@@ -1,6 +1,9 @@
 package com.directcast.receiver
 
 import android.media.MediaCodec
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaFormat
 import android.view.Surface
 import java.io.BufferedInputStream
@@ -17,6 +20,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         private const val VIDEO_PACKET = 1
         private const val TELEMETRY_PACKET = 2
         private const val STREAM_INFO_PACKET = 3
+    private const val AUDIO_PACKET = 4
     }
 
     private val running = AtomicBoolean(false)
@@ -24,6 +28,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
     @Volatile private var server: ServerSocket? = null
     @Volatile private var client: Socket? = null
     @Volatile private var decoder: MediaCodec? = null
+    @Volatile private var audioTrack: AudioTrack? = null
     @Volatile private var codecConfig: ByteArray? = null
     @Volatile private var videoWidth = 1280
     @Volatile private var videoHeight = 720
@@ -48,6 +53,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                     onStatus("Подключён отправитель: ${accepted.inetAddress.hostAddress}")
                     receiveLoop(accepted)
                     releaseDecoder(clearConfig = true)
+                    releaseAudio()
                     try { accepted.close() } catch (_: Exception) { }
                     client = null
                     if (running.get()) onStatus("Соединение завершено. Ожидание повторного подключения…")
@@ -72,6 +78,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
             when (type) {
                 VIDEO_PACKET -> handleVideoPacket(payload)
                 TELEMETRY_PACKET -> Unit
+                AUDIO_PACKET -> handleAudioPacket(payload)
                 STREAM_INFO_PACKET -> {
                     if (payload.size == 8) {
                         val buffer = java.nio.ByteBuffer.wrap(payload)
@@ -83,6 +90,31 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                 else -> throw IllegalStateException("Неизвестный тип пакета: $type")
             }
         }
+    }
+
+    @Synchronized
+    private fun handleAudioPacket(payload: ByteArray) {
+        if (payload.size <= 8) return
+        val pcmSize = payload.size - 8
+        if (pcmSize % 4 != 0) return
+        val track = audioTrack ?: run {
+            try {
+                val format = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(48_000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
+                val minBuffer = AudioTrack.getMinBufferSize(48_000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+                if (minBuffer <= 0) return
+                AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(format).setBufferSizeInBytes(maxOf(minBuffer * 2, 48_000)).setTransferMode(AudioTrack.MODE_STREAM).build().also { it.play(); audioTrack = it }
+            } catch (e: Exception) { onStatus("Ошибка вывода звука: ${e.message}"); return }
+        }
+        try { track.write(payload, 8, pcmSize, AudioTrack.WRITE_BLOCKING) }
+        catch (e: Exception) { onStatus("Ошибка аудиопотока: ${e.message}"); try { track.pause(); track.flush() } catch (_: Exception) { } }
+    }
+
+    private fun releaseAudio() {
+        val old = audioTrack
+        audioTrack = null
+        try { old?.pause() } catch (_: Exception) { }
+        try { old?.flush() } catch (_: Exception) { }
+        try { old?.release() } catch (_: Exception) { }
     }
 
     @Synchronized
@@ -212,5 +244,6 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         try { client?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
         releaseDecoder(clearConfig = true)
+        releaseAudio()
     }
 }
