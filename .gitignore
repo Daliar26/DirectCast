@@ -6,3 +6,4 @@ keystore.properties
 *.jks
 *.keystore
 .idea/
+.gemini_check_prompt.txt
