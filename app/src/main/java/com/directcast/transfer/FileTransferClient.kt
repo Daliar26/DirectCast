@@ -8,6 +8,7 @@ import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.MessageDigest
 
 object FileTransferClient {
     private const val PORT = 5002
@@ -15,7 +16,7 @@ object FileTransferClient {
 
     fun send(context: Context, uri: Uri, host: String, onProgress: (Long, Long) -> Unit) {
         val metadata = queryMetadata(context, uri)
-        require(metadata.second in 1..MAX_FILE_BYTES) { "Не удалось определить размер файла или файл слишком большой" }
+        require(metadata.second in 0..MAX_FILE_BYTES) { "Не удалось определить размер файла или файл слишком большой" }
         val nameBytes = metadata.first.toByteArray(Charsets.UTF_8)
         require(nameBytes.size in 1..1024) { "Некорректное имя файла" }
         val input = context.contentResolver.openInputStream(uri) ?: error("Не удалось открыть выбранный файл")
@@ -29,13 +30,16 @@ object FileTransferClient {
                 output.writeLong(metadata.second)
                 val buffer = ByteArray(256 * 1024)
                 var sent = 0L
+                val digest = MessageDigest.getInstance("SHA-256")
                 while (sent < metadata.second) {
                     val count = source.read(buffer, 0, minOf(buffer.size.toLong(), metadata.second - sent).toInt())
                     if (count < 0) throw IllegalStateException("Источник завершился раньше заявленного размера")
                     output.write(buffer, 0, count)
+                    digest.update(buffer, 0, count)
                     sent += count
                     onProgress(sent, metadata.second)
                 }
+                output.write(digest.digest())
                 output.flush()
             }
         }
