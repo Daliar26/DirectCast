@@ -19,7 +19,7 @@ class TcpCastSender(
 
     private val sentFrames = AtomicLong(0L)
     private val sentBytes = AtomicLong(0L)
-    private val lastRttMs = AtomicLong(0L)
+    private val lastWriteMs = AtomicLong(0L)
 
     private var configured: ConfiguredEncoder? = null
     private var encoderThread: Thread? = null
@@ -27,16 +27,22 @@ class TcpCastSender(
     private var telemetryThread: Thread? = null
 
     fun start(): Surface {
-        if (running.getAndSet(true)) {
+        if (running.get()) {
             return configured?.inputSurface ?: error("Encoder not initialized")
         }
-        val enc = H264EncoderFactory.createWithFallback(
-            width = width,
-            height = height,
-            fps = fps,
-            bitrateBps = abrController.currentBitrateBps
-        )
+        val enc = try {
+            H264EncoderFactory.createWithFallback(
+                width = width,
+                height = height,
+                fps = fps,
+                bitrateBps = abrController.currentBitrateBps
+            )
+        } catch (e: Exception) {
+            running.set(false)
+            throw e
+        }
         configured = enc
+        running.set(true)
 
         encoderThread = Thread({ drainEncoder(enc.codec) }, "DirectCast-Encoder").apply { start() }
         senderThread = Thread({ sendLoop() }, "DirectCast-TcpSender").apply { start() }
@@ -121,7 +127,7 @@ class TcpCastSender(
                 break
             }
             val writeMs = maxOf(1L, (System.nanoTime() - t0) / 1_000_000L)
-            lastRttMs.set(writeMs)
+            lastWriteMs.set(writeMs)
             sentFrames.incrementAndGet()
             sentBytes.addAndGet(wire.size.toLong())
 
@@ -167,7 +173,7 @@ class TcpCastSender(
                 fps = actualFps,
                 bitrateKbps = actualBitrateKbps,
                 targetBitrateKbps = abrController.currentBitrateBps / 1000,
-                rttMs = lastRttMs.get(),
+                rttMs = lastWriteMs.get(),
                 droppedFrames = frameQueue.totalDropped(),
                 queueDepth = frameQueue.size()
             )
