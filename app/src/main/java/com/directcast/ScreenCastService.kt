@@ -75,17 +75,11 @@ class ScreenCastService : Service() {
             activeProjection.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() { stopSelf() }
             }, android.os.Handler(mainLooper))
-            val output = java.io.DataOutputStream(socket!!.getOutputStream())
-            output.writeByte(3)
-            output.writeInt(8)
-            output.writeInt(width)
-            output.writeInt(height)
-            output.flush()
             val stream = TcpCastSender(socket!!.getOutputStream(), width, height, 30, 3_000_000)
             sender = stream
             val inputSurface = stream.start()
             display = activeProjection.createVirtualDisplay(
-                "DirectCast-Capture", width, height, metrics.densityDpi,
+                "DirectCast-Capture", stream.outputWidth, stream.outputHeight, metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, inputSurface, null, null
             )
             android.os.Handler(mainLooper).post {
