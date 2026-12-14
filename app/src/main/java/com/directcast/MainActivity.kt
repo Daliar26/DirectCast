@@ -17,6 +17,8 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.directcast.net.NetworkUtils
 import com.directcast.receiver.TcpCastReceiver
+import com.directcast.transfer.FileTransferReceiver
+import com.directcast.transfer.FileTransferClient
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -28,9 +30,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var surfaceView: SurfaceView
     private val io = Executors.newCachedThreadPool()
     private var receiver: TcpCastReceiver? = null
+    private var fileReceiver: FileTransferReceiver? = null
     private var discoverySocket: DatagramSocket? = null
     private val projectionRequest = 4107
     private val audioPermissionRequest = 4108
+    private val filePickerRequest = 4109
     private var pendingCaptureIp: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,7 +95,20 @@ class MainActivity : AppCompatActivity() {
             }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
-            text = "Принимать трансляцию"
+            text = "Передать файл или видео"
+            setOnClickListener {
+                val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
+                if (ip.isBlank()) { status.text = "Укажите IP телефона-приёмника."; return@setOnClickListener }
+                pendingCaptureIp = ip
+                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                startActivityForResult(pick, filePickerRequest)
+            }
+        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.addView(Button(this).apply {
+            text = "Принимать трансляцию и файлы"
             setOnClickListener { startReceiver() }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
@@ -100,6 +117,8 @@ class MainActivity : AppCompatActivity() {
                 stopService(Intent(this@MainActivity, ScreenCastService::class.java))
                 receiver?.stop()
                 receiver = null
+                fileReceiver?.stop()
+                fileReceiver = null
                 status.text = "Остановлено."
             }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -125,7 +144,10 @@ class MainActivity : AppCompatActivity() {
             if (surfaceView.holder.surface?.isValid == true) it.setSurface(surfaceView.holder.surface)
             it.start()
         }
-        status.text = "Приёмник запущен. Ожидание подключения на порту 5001…"
+        if (fileReceiver == null) {
+            fileReceiver = FileTransferReceiver(this) { message -> runOnUiThread { status.text = message } }.also { it.start() }
+        }
+        status.text = "Приёмник запущен: экран — порт 5001, файлы — порт 5002."
     }
 
     private fun startDiscoveryResponder() {
@@ -168,7 +190,24 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Android API; retained for broad device compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == projectionRequest) {
+        if (requestCode == filePickerRequest) {
+            if (resultCode == Activity.RESULT_OK && data?.data != null) {
+                val uri = data.data!!
+                val host = pendingCaptureIp ?: NetworkUtils.normalizeIpInput(ipInput.text.toString())
+                status.text = "Подготовка передачи файла…"
+                io.execute {
+                    try {
+                        FileTransferClient.send(this, uri, host) { sent, total ->
+                            val percent = (sent * 100 / total).toInt()
+                            runOnUiThread { status.text = "Передача файла: $percent%" }
+                        }
+                        runOnUiThread { status.text = "Передача файла завершена." }
+                    } catch (e: Exception) {
+                        runOnUiThread { status.text = "Ошибка передачи: ${e.message}" }
+                    }
+                }
+            }
+        } else if (requestCode == projectionRequest) {
             if (resultCode == Activity.RESULT_OK && data != null) {
                 val ip = pendingCaptureIp ?: NetworkUtils.normalizeIpInput(ipInput.text.toString())
                 val intent = Intent(this, ScreenCastService::class.java).apply {
@@ -185,6 +224,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         discoverySocket?.close()
         receiver?.stop()
+        fileReceiver?.stop()
         io.shutdownNow()
         super.onDestroy()
     }
