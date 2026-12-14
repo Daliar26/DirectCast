@@ -182,7 +182,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
     private fun tryStartDecoder() {
         if (decoder != null) return
         val config = codecConfig ?: return
-        val surface = outputSurface ?: return
+        val surface = outputSurface?.takeIf { it.isValid } ?: return
         try {
             val nals = splitAnnexBNals(config)
             val sps = nals.firstOrNull { nalType(it) == 7 }
@@ -197,6 +197,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
             codec.start()
             decoder = codec
             onStatus("Декодер H.264 запущен. Приём видео…")
+            requestKeyFrame()
         } catch (e: Exception) {
             onStatus("Не удалось запустить H.264 декодер: ${e.message}")
             releaseDecoder()
