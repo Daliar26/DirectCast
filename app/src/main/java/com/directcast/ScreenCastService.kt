@@ -27,6 +27,7 @@ class ScreenCastService : Service() {
         const val EXTRA_RESULT_CODE = "projection_result_code"
         const val EXTRA_RESULT_DATA = "projection_result_data"
         const val EXTRA_HOST = "receiver_host"
+        const val EXTRA_QUALITY_MODE = "quality_mode"
         private const val CHANNEL_ID = "directcast_stream"
     }
 
@@ -70,8 +71,14 @@ class ScreenCastService : Service() {
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
             (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
-            val width = (metrics.widthPixels / 2 * 2).coerceAtLeast(640)
-            val height = (metrics.heightPixels / 2 * 2).coerceAtLeast(360)
+            val qualityMode = intent.getIntExtra(EXTRA_QUALITY_MODE, 1).coerceIn(0, 2)
+            val maxLongEdge = when (qualityMode) { 0 -> 1280; else -> 1920 }
+            val fps = if (qualityMode == 2) 60 else 30
+            val sourceWidth = metrics.widthPixels.coerceAtLeast(640)
+            val sourceHeight = metrics.heightPixels.coerceAtLeast(360)
+            val scale = minOf(1f, maxLongEdge.toFloat() / maxOf(sourceWidth, sourceHeight))
+            val width = ((sourceWidth * scale).toInt() / 2 * 2).coerceAtLeast(640)
+            val height = ((sourceHeight * scale).toInt() / 2 * 2).coerceAtLeast(360)
             val resultData: Intent = if (Build.VERSION.SDK_INT >= 33) {
                 intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
             } else {
@@ -84,7 +91,8 @@ class ScreenCastService : Service() {
             activeProjection.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() { stopSelf() }
             }, android.os.Handler(mainLooper))
-            val stream = TcpCastSender(socket!!.getOutputStream(), width, height, 30, 3_000_000)
+            val initialBitrate = when (qualityMode) { 0 -> 2_500_000; 2 -> 6_000_000; else -> 4_000_000 }
+            val stream = TcpCastSender(socket!!.getOutputStream(), width, height, fps, initialBitrate)
             sender = stream
             val inputSurface = stream.start()
             controlThread = Thread({
