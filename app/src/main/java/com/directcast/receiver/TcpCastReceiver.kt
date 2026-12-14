@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.view.Surface
 import java.io.BufferedInputStream
 import java.io.DataInputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -27,6 +28,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
     @Volatile private var outputSurface: Surface? = null
     @Volatile private var server: ServerSocket? = null
     @Volatile private var client: Socket? = null
+    @Volatile private var controlOutput: OutputStream? = null
     @Volatile private var decoder: MediaCodec? = null
     @Volatile private var audioTrack: AudioTrack? = null
     @Volatile private var codecConfig: ByteArray? = null
@@ -50,12 +52,14 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                     val accepted = listening.accept()
                     client = accepted
                     accepted.tcpNoDelay = true
+                    controlOutput = accepted.getOutputStream()
                     onStatus("Подключён отправитель: ${accepted.inetAddress.hostAddress}")
                     receiveLoop(accepted)
                     releaseDecoder(clearConfig = true)
                     releaseAudio()
                     try { accepted.close() } catch (_: Exception) { }
                     client = null
+                    controlOutput = null
                     if (running.get()) onStatus("Соединение завершено. Ожидание повторного подключения…")
                 }
             } catch (e: Exception) {
@@ -110,6 +114,13 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         catch (e: Exception) { onStatus("Ошибка аудиопотока: ${e.message}"); try { track.pause(); track.flush() } catch (_: Exception) { } }
     }
 
+    private fun requestKeyFrame() {
+        try {
+            val packet = java.nio.ByteBuffer.allocate(5).put(CONTROL_REQUEST_KEYFRAME.toByte()).putInt(0).array()
+            controlOutput?.let { output -> synchronized(output) { output.write(packet); output.flush() } }
+        } catch (_: Exception) { }
+    }
+
     private fun releaseAudio() {
         val old = audioTrack
         audioTrack = null
@@ -142,10 +153,12 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                 val buffer = codec.getInputBuffer(index)
                 if (buffer == null) {
                     codec.queueInputBuffer(index, 0, 0, ptsUs, 0)
+                    requestKeyFrame()
                 } else {
                     buffer.clear()
                     if (data.size > buffer.remaining()) {
                         codec.queueInputBuffer(index, 0, 0, ptsUs, 0)
+                        requestKeyFrame()
                         return
                     }
                     buffer.put(data)
@@ -161,6 +174,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         } catch (e: Exception) {
             onStatus("Ошибка декодирования: ${e.message}")
             releaseDecoder()
+            requestKeyFrame()
         }
     }
 
