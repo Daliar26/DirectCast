@@ -71,11 +71,11 @@ class FileTransferReceiver(
             ?: error("Не удалось создать файл в загрузках")
         try {
             val output = context.contentResolver.openOutputStream(uri, "w") ?: error("Не удалось открыть файл")
+            val digest = MessageDigest.getInstance("SHA-256")
             output.use { out ->
                 val buffer = ByteArray(256 * 1024)
                 var remaining = size
                 var received = 0L
-                val digest = MessageDigest.getInstance("SHA-256")
                 while (remaining > 0) {
                     val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                     if (count < 0) throw IllegalStateException("Соединение оборвалось: $received из $size байт")
@@ -86,7 +86,7 @@ class FileTransferReceiver(
                 }
             }
             val expectedDigest = ByteArray(32)
-            DataInputStream(BufferedInputStream(socket.getInputStream())).readFully(expectedDigest)
+            input.readFully(expectedDigest)
             require(MessageDigest.isEqual(expectedDigest, digest.digest())) { "Контрольная сумма файла не совпала" }
             context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
             onStatus("Файл сохранён: $name (${size / 1024} КБ), папка Download/DirectCast")
