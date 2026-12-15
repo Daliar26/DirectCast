@@ -34,7 +34,8 @@ class MainActivity : AppCompatActivity() {
     private val io = Executors.newCachedThreadPool()
     private var receiver: TcpCastReceiver? = null
     private var fileReceiver: FileTransferReceiver? = null
-    private var discoverySocket: DatagramSocket? = null
+    @Volatile private var discoverySocket: DatagramSocket? = null
+    @Volatile private var destroying = false
     private val projectionRequest = 4107
     private val audioPermissionRequest = 4108
     private val filePickerRequest = 4109
@@ -81,6 +82,7 @@ class MainActivity : AppCompatActivity() {
                 io.execute {
                     val found = NetworkUtils.discoverReceiverIp(1800)
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         if (found != null) ipInput.setText(found)
                         status.text = if (found == null) "Не найдено. Запустите приём на втором телефоне или введите IP вручную." else "Найден приёмник: $found"
                     }
@@ -152,14 +154,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun startReceiver() {
         if (receiver != null) return
-        receiver = TcpCastReceiver { message -> runOnUiThread { status.text = message } }.also {
+        receiver = TcpCastReceiver { message -> runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message } }.also {
             if (surfaceView.holder.surface?.isValid == true) it.setSurface(surfaceView.holder.surface)
             it.start()
         }
         if (fileReceiver == null) {
-            fileReceiver = FileTransferReceiver(this, onStatus = { message -> runOnUiThread { status.text = message } }).also { it.start() }
+            fileReceiver = FileTransferReceiver(this, onStatus = { message ->
+                runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message }
+            }).also { it.start() }
         }
-        status.text = "Приёмник запущен: экран — порт 5001, файлы — порт 5002."
+        status.text = "Приёмник запущен: экран — TCP 5001 + UDP 5003, файлы — TCP 5002."
     }
 
     private fun startDiscoveryResponder() {
@@ -171,8 +175,12 @@ class MainActivity : AppCompatActivity() {
                 val socket = DatagramSocket(NetworkUtils.DISCOVERY_PORT, InetAddress.getByName("0.0.0.0"))
                 socket.broadcast = true
                 discoverySocket = socket
+                if (destroying) {
+                    socket.close()
+                    return@execute
+                }
                 val buffer = ByteArray(128)
-                while (!socket.isClosed) {
+                while (!destroying && !socket.isClosed) {
                     val packet = DatagramPacket(buffer, buffer.size)
                     socket.receive(packet)
                     val request = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
@@ -182,7 +190,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Exception) { }
-            finally { try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) { } }
+            finally {
+                try { discoverySocket?.close() } catch (_: Exception) { }
+                discoverySocket = null
+                try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) { }
+            }
         }
     }
 
@@ -220,11 +232,11 @@ class MainActivity : AppCompatActivity() {
                     try {
                         FileTransferClient.send(this, uri, host) { sent, total ->
                             val percent = if (total > 0) (sent * 100 / total).toInt() else 100
-                            runOnUiThread { status.text = "Передача файла: $percent%" }
+                            runOnUiThread { if (!isFinishing && !isDestroyed) status.text = "Передача файла: $percent%" }
                         }
-                        runOnUiThread { status.text = "Передача файла завершена." }
+                        runOnUiThread { if (!isFinishing && !isDestroyed) status.text = "Передача файла завершена." }
                     } catch (e: Exception) {
-                        runOnUiThread { status.text = "Ошибка передачи: ${e.message}" }
+                        runOnUiThread { if (!isFinishing && !isDestroyed) status.text = "Ошибка передачи: ${e.message}" }
                     }
                 }
             }
@@ -248,6 +260,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        destroying = true
         discoverySocket?.close()
         receiver?.stop()
         fileReceiver?.stop()
