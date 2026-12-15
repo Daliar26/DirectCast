@@ -8,6 +8,7 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import java.io.BufferedInputStream
 import java.io.DataInputStream
+import java.io.File
 import java.net.ServerSocket
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
