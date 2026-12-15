@@ -48,8 +48,7 @@ class AdaptiveBitrateController(
         }
         if (next != previous) {
             currentBitrateBps = next
-            if (next < previous) lastIncreaseTimeMs = nowMs
-            else lastIncreaseTimeMs = nowMs
+            lastIncreaseTimeMs = nowMs
             applyBitrateToCodec(codec, next)
         }
     }
