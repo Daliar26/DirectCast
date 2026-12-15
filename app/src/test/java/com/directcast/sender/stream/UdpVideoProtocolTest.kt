@@ -36,13 +36,51 @@ class UdpVideoProtocolTest {
     }
 
     @Test
+    fun xorFecRecoversOneLostDatagramInAFullGroup() {
+        val payload = ByteArray(UdpVideoProtocol.MAX_FRAGMENT_BYTES * UdpVideoProtocol.FEC_GROUP_SIZE) { (it % 239).toByte() }
+        val packets = UdpVideoProtocol.fragment(77, 500L, 1, payload)
+        assertEquals(UdpVideoProtocol.FEC_GROUP_SIZE + 1, packets.size)
+        val assembler = UdpVideoFrameAssembler()
+        var assembled: AssembledVideoFrame? = null
+        packets.forEachIndexed { index, packet ->
+            if (index != 3) {
+                val fragment = UdpVideoProtocol.parse(packet)
+                assertNotNull(fragment)
+                assembled = assembler.accept(fragment!!) ?: assembled
+            }
+        }
+        assertNotNull(assembled)
+        assertArrayEquals(payload, assembled!!.payload)
+        assertEquals(1, assembled!!.flags)
+        assertEquals(0, assembler.pendingByteCount())
+    }
+
+    @Test
+    fun xorFecDoesNotPretendToRecoverTwoLostDatagrams() {
+        val payload = ByteArray(UdpVideoProtocol.MAX_FRAGMENT_BYTES * UdpVideoProtocol.FEC_GROUP_SIZE) { 11 }
+        val packets = UdpVideoProtocol.fragment(78, 600L, 0, payload)
+        val assembler = UdpVideoFrameAssembler()
+        var assembled: AssembledVideoFrame? = null
+        packets.forEachIndexed { index, packet ->
+            if (index != 1 && index != 6) {
+                val fragment = UdpVideoProtocol.parse(packet)
+                assertNotNull(fragment)
+                assembled = assembler.accept(fragment!!) ?: assembled
+            }
+        }
+        assertNull(assembled)
+        assertEquals(1, assembler.pendingCount())
+        assertTrue(assembler.pendingByteCount() > 0)
+    }
+
+    @Test
     fun malformedDatagramsAndUnknownFlagsAreRejected() {
         assertNull(UdpVideoProtocol.parse(byteArrayOf(1, 2, 3)))
         val valid = UdpVideoProtocol.fragment(1, 1L, 0, byteArrayOf(9))[0]
         valid[0] = 0
         assertNull(UdpVideoProtocol.parse(valid))
         val badFlags = UdpVideoProtocol.fragment(2, 2L, 0, byteArrayOf(9))[0]
-        badFlags[16] = 4
+        badFlags[16] = 8
         assertNull(UdpVideoProtocol.parse(badFlags))
     }
 
