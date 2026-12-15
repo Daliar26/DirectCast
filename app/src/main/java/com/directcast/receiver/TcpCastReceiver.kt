@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaFormat
 import android.view.Surface
+import com.directcast.net.NetworkUtils
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.OutputStream
@@ -59,13 +60,19 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                 onStatus("Приёмник готов. Порты TCP $PORT / UDP 5003 открыты.")
                 while (running.get()) {
                     val accepted = listening.accept()
+                    val remoteHost = accepted.inetAddress.hostAddress.orEmpty()
+                    if (!NetworkUtils.isPrivateIpv4(remoteHost)) {
+                        try { accepted.close() } catch (_: Exception) { }
+                        onStatus("Отклонено соединение не из локальной сети.")
+                        continue
+                    }
                     client = accepted
                     streamInfoReceived = false
                     videoWidth = 1280
                     videoHeight = 720
                     accepted.tcpNoDelay = true
                     controlOutput = accepted.getOutputStream()
-                    onStatus("Подключён отправитель: ${accepted.inetAddress.hostAddress}")
+                    onStatus("Подключён отправитель: $remoteHost")
                     udpReceiver = UdpVideoReceiver(
                         onFrame = { ptsUs, flags, data ->
                             val packet = java.nio.ByteBuffer.allocate(9 + data.size)
