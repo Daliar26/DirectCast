@@ -10,17 +10,17 @@ object NetworkUtils {
     const val PROBE_PAYLOAD = "DIRECTCAST_DISCOVER_V1"
 
     fun normalizeIpInput(raw: String): String {
-        return raw
-            .replace(',', '.')
+        return raw.replace(',', '.')
             .replace(' ', '.')
             .replace(Regex("\\.+"), ".")
             .trim('.')
     }
 
-    /** Accept only RFC1918 or link-local IPv4 addresses; never resolve hostnames/public IPs. */
+    /** Accept only canonical RFC1918 or link-local IPv4 literals; never hostnames/public IPs. */
     fun isPrivateIpv4(raw: String): Boolean {
         val parts = raw.split('.')
         if (parts.size != 4) return false
+        if (parts.any { it.isEmpty() || !it.all { ch -> ch in '0'..'9' } || (it.length > 1 && it[0] == '0') }) return false
         val octets = parts.map { it.toIntOrNull() ?: return false }
         if (octets.any { it !in 0..255 }) return false
         val a = octets[0]
@@ -42,7 +42,6 @@ object NetworkUtils {
                 val data = PROBE_PAYLOAD.toByteArray(Charsets.UTF_8)
                 val broadcastAddr = InetAddress.getByName("255.255.255.255")
                 socket.send(DatagramPacket(data, data.size, broadcastAddr, DISCOVERY_PORT))
-
                 val buf = ByteArray(256)
                 val response = DatagramPacket(buf, buf.size)
                 socket.receive(response)
@@ -51,10 +50,7 @@ object NetworkUtils {
                 if (reply != "DIRECTCAST_RECEIVER_V1" || response.port != DISCOVERY_PORT ||
                     address == null || !isPrivateIpv4(address)) null else address
             }
-        } catch (_: SocketTimeoutException) {
-            null
-        } catch (_: Exception) {
-            null
-        }
+        } catch (_: SocketTimeoutException) { null }
+        catch (_: Exception) { null }
     }
 }
