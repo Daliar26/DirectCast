@@ -32,7 +32,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var surfaceView: SurfaceView
     private lateinit var qualitySpinner: Spinner
     private val io = Executors.newCachedThreadPool()
-    private var receiver: TcpCastReceiver? = null
+    @Volatile private var receiver: TcpCastReceiver? = null
     private var fileReceiver: FileTransferReceiver? = null
     @Volatile private var discoverySocket: DatagramSocket? = null
     @Volatile private var destroying = false
