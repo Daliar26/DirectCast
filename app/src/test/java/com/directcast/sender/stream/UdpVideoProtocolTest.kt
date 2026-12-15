@@ -2,6 +2,7 @@ package com.directcast.sender.stream
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -43,6 +44,14 @@ class UdpVideoProtocolTest {
         val badFlags = UdpVideoProtocol.fragment(2, 2L, 0, byteArrayOf(9))[0]
         badFlags[16] = 4
         assertNull(UdpVideoProtocol.parse(badFlags))
+    }
+
+    @Test
+    fun sequenceComparisonDropsLateFramesAndHandlesWrap() {
+        assertTrue(UdpVideoProtocol.isNewerFrameId(101, 100))
+        assertFalse(UdpVideoProtocol.isNewerFrameId(99, 100))
+        assertFalse(UdpVideoProtocol.isNewerFrameId(100, 100))
+        assertTrue(UdpVideoProtocol.isNewerFrameId(Int.MIN_VALUE, Int.MAX_VALUE))
     }
 
     @Test
