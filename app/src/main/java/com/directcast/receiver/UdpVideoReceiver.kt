@@ -22,6 +22,7 @@ class UdpVideoReceiver(
         worker = Thread({
             val assembler = UdpVideoFrameAssembler()
             var lastLossSignalNs = 0L
+            var lastDeliveredFrameId: Int? = null
             fun signalLossThrottled() {
                 val now = System.nanoTime()
                 if (now - lastLossSignalNs >= 300_000_000L) {
@@ -40,7 +41,14 @@ class UdpVideoReceiver(
                         if (packet.address != expectedSender) continue
                         val fragment = UdpVideoProtocol.parse(packet.data, packet.length) ?: continue
                         val frame = assembler.accept(fragment)
-                        if (frame != null) onFrame(frame.ptsUs, frame.flags, frame.payload)
+                        if (frame != null) {
+                            val previous = lastDeliveredFrameId
+                            if (previous == null || UdpVideoProtocol.isNewerFrameId(frame.frameId, previous)) {
+                                lastDeliveredFrameId = frame.frameId
+                                onFrame(frame.ptsUs, frame.flags, frame.payload)
+                            }
+                            // Completed frames older than the current decoder timeline are discarded.
+                        }
                     } catch (_: SocketTimeoutException) {
                         // Polling also expires incomplete frames so loss never stalls the stream.
                     }
