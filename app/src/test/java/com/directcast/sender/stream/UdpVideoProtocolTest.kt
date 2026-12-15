@@ -13,6 +13,12 @@ class UdpVideoProtocolTest {
         val payload = ByteArray(5000) { (it % 251).toByte() }
         val packets = UdpVideoProtocol.fragment(42, 123456L, 1, payload)
         assertTrue(packets.all { it.size <= UdpVideoProtocol.MAX_DATAGRAM_BYTES })
+        val streamed = mutableListOf<ByteArray>()
+        val streamedBytes = UdpVideoProtocol.forEachFragment(42, 123456L, 1, payload) { streamed.add(it) }
+        assertEquals(packets.sumOf { it.size }, streamedBytes)
+        assertEquals(packets.size, streamed.size)
+        packets.indices.forEach { assertArrayEquals(packets[it], streamed[it]) }
+
         val assembler = UdpVideoFrameAssembler()
         var assembled: AssembledVideoFrame? = null
         packets.reversed().forEach { packet ->
@@ -29,11 +35,14 @@ class UdpVideoProtocolTest {
     }
 
     @Test
-    fun malformedDatagramsAreRejected() {
+    fun malformedDatagramsAndUnknownFlagsAreRejected() {
         assertNull(UdpVideoProtocol.parse(byteArrayOf(1, 2, 3)))
         val valid = UdpVideoProtocol.fragment(1, 1L, 0, byteArrayOf(9))[0]
         valid[0] = 0
         assertNull(UdpVideoProtocol.parse(valid))
+        val badFlags = UdpVideoProtocol.fragment(2, 2L, 0, byteArrayOf(9))[0]
+        badFlags[16] = 4
+        assertNull(UdpVideoProtocol.parse(badFlags))
     }
 
     @Test
