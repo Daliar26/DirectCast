@@ -6,7 +6,8 @@ Android-to-Android local-network media transfer. No public server or cloud relay
 
 - Screen capture through Android MediaProjection.
 - Hardware H.264 encoding and decoding through MediaCodec.
-- Live H.264 frames sent over MTU-safe UDP datagrams on port 5003. Frames are fragmented, reassembled out of order, and discarded as a whole if fragments are missing; incomplete-frame memory and age are bounded.
+- Live H.264 frames sent over MTU-safe UDP datagrams on port 5003. Frames are fragmented, reassembled out of order, and incomplete-frame memory/age are bounded.
+- One XOR parity datagram is added for each complete group of eight video fragments. The receiver can reconstruct one missing fragment per group; multiple losses still trigger keyframe recovery and bitrate reduction.
 - TCP control and metadata on port 5001, including receiver-requested keyframes and packet-loss feedback that lowers the encoder bitrate.
 - Bounded encoder queue drops stale frames rather than allowing latency to grow without limit.
 - Optional system playback capture on Android 10+ (48 kHz stereo PCM). Requires RECORD_AUDIO and source apps that allow playback capture. The receiver drains PCM through a bounded queue on a separate worker so blocking AudioTrack writes do not stall video packet parsing.
@@ -30,11 +31,11 @@ Android-to-Android local-network media transfer. No public server or cloud relay
 | 5000 | UDP | Receiver discovery |
 | 5001 | TCP | Control, stream metadata, optional PCM audio and telemetry |
 | 5002 | TCP | Reliable file/video transfer with SHA-256 integrity check and receiver acknowledgement |
-| 5003 | UDP | Fragmented low-latency H.264 video |
+| 5003 | UDP | Fragmented H.264 video with one-loss XOR FEC per complete group of eight fragments |
 
 ## Important limitations / validation still required
 
-- The custom UDP path avoids TCP head-of-line blocking for video, but it is not WebRTC and does not yet have a full jitter buffer, packet retransmission, or standardized congestion control. Receiver loss feedback and IDR recovery are best-effort.
+- The custom UDP path avoids TCP head-of-line blocking for video, but it is not WebRTC and does not yet have a full jitter buffer, packet retransmission, or standardized congestion control. XOR FEC only recovers one lost datagram in each protected group; receiver loss feedback and IDR recovery handle remaining loss.
 - Audio is uncompressed PCM and is best-effort. Some Android apps prohibit playback capture; audio/video synchronization and long-duration drift still need device testing.
 - File transfer requires both devices to remain on the same reachable local network. The receiver must be started first.
 - Automatic discovery depends on the Wi-Fi/hotspot allowing local broadcast traffic; manual local IP is the fallback.
