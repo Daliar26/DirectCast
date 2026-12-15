@@ -20,11 +20,12 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
     companion object {
         private const val PORT = 5001
         private const val MAX_PACKET = 16 * 1024 * 1024
-        private const val VIDEO_PACKET = 1
+        private const val VIDEO_PACKET = 1 // Legacy TCP video compatibility.
         private const val TELEMETRY_PACKET = 2
         private const val STREAM_INFO_PACKET = 3
         private const val AUDIO_PACKET = 4
         private const val CONTROL_REQUEST_KEYFRAME = 5
+        private const val CONTROL_NETWORK_LOSS = 6
     }
 
     private val running = AtomicBoolean(false)
@@ -39,6 +40,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
     @Volatile private var videoWidth = 1280
     @Volatile private var videoHeight = 720
     @Volatile private var audioThread: Thread? = null
+    @Volatile private var udpReceiver: UdpVideoReceiver? = null
 
     @Synchronized
     fun setSurface(surface: Surface?) {
@@ -53,14 +55,27 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
             try {
                 val listening = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(PORT)) }
                 server = listening
-                onStatus("Приёмник готов. Порт $PORT открыт.")
+                onStatus("Приёмник готов. Порты TCP $PORT / UDP 5003 открыты.")
                 while (running.get()) {
                     val accepted = listening.accept()
                     client = accepted
                     accepted.tcpNoDelay = true
                     controlOutput = accepted.getOutputStream()
                     onStatus("Подключён отправитель: ${accepted.inetAddress.hostAddress}")
+                    udpReceiver = UdpVideoReceiver(
+                        onFrame = { ptsUs, flags, data ->
+                            val packet = java.nio.ByteBuffer.allocate(9 + data.size)
+                                .putLong(ptsUs).put(flags.toByte()).put(data).array()
+                            handleVideoPacket(packet)
+                        },
+                        onLoss = {
+                            requestKeyFrame()
+                            reportNetworkLoss()
+                        }
+                    ).also { it.start(accepted.inetAddress) }
                     receiveLoop(accepted)
+                    try { udpReceiver?.close() } catch (_: Exception) { }
+                    udpReceiver = null
                     releaseDecoder(clearConfig = true)
                     audioQueue.clear()
                     releaseAudio()
@@ -73,6 +88,8 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                 if (running.get()) onStatus("Ошибка приёмника: ${e.message}")
             } finally {
                 running.set(false)
+                try { udpReceiver?.close() } catch (_: Exception) { }
+                udpReceiver = null
                 releaseDecoder(clearConfig = true)
                 audioQueue.clear()
                 releaseAudio()
@@ -108,7 +125,6 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
 
     private fun enqueueAudioPacket(payload: ByteArray) {
         if (payload.size <= 8 || (payload.size - 8) % 4 != 0) return
-        // Keep latency bounded: discard the oldest PCM chunk if playback falls behind.
         if (!audioQueue.offer(payload)) {
             audioQueue.poll()
             audioQueue.offer(payload)
@@ -139,12 +155,15 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         catch (e: Exception) { onStatus("Ошибка аудиопотока: ${e.message}"); try { track.pause(); track.flush() } catch (_: Exception) { } }
     }
 
-    private fun requestKeyFrame() {
+    private fun sendControl(type: Int) {
         try {
-            val packet = java.nio.ByteBuffer.allocate(5).put(CONTROL_REQUEST_KEYFRAME.toByte()).putInt(0).array()
+            val packet = java.nio.ByteBuffer.allocate(5).put(type.toByte()).putInt(0).array()
             controlOutput?.let { output -> synchronized(output) { output.write(packet); output.flush() } }
         } catch (_: Exception) { }
     }
+
+    private fun requestKeyFrame() = sendControl(CONTROL_REQUEST_KEYFRAME)
+    private fun reportNetworkLoss() = sendControl(CONTROL_NETWORK_LOSS)
 
     @Synchronized
     private fun releaseAudio() {
@@ -190,6 +209,8 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                     buffer.put(data)
                     codec.queueInputBuffer(index, 0, data.size, ptsUs, if (isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 }
+            } else if (isKeyFrame) {
+                requestKeyFrame()
             }
             val info = MediaCodec.BufferInfo()
             var out = codec.dequeueOutputBuffer(info, 0)
@@ -243,10 +264,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         var i = 0
         while (i < data.size - 2) {
             val size = startCode(i)
-            if (size > 0) {
-                starts.add(i to size)
-                i += size
-            } else i++
+            if (size > 0) { starts.add(i to size); i += size } else i++
         }
         if (starts.isEmpty()) return listOf(data)
         return starts.mapIndexedNotNull { index, item ->
@@ -257,10 +275,8 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
 
     private fun nalType(nal: ByteArray): Int {
         val headerIndex = when {
-            nal.size >= 5 && nal[0] == 0.toByte() && nal[1] == 0.toByte() &&
-                nal[2] == 0.toByte() && nal[3] == 1.toByte() -> 4
-            nal.size >= 4 && nal[0] == 0.toByte() && nal[1] == 0.toByte() &&
-                nal[2] == 1.toByte() -> 3
+            nal.size >= 5 && nal[0] == 0.toByte() && nal[1] == 0.toByte() && nal[2] == 0.toByte() && nal[3] == 1.toByte() -> 4
+            nal.size >= 4 && nal[0] == 0.toByte() && nal[1] == 0.toByte() && nal[2] == 1.toByte() -> 3
             else -> 0
         }
         return if (headerIndex < nal.size) nal[headerIndex].toInt() and 0x1f else -1
@@ -285,6 +301,8 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         running.set(false)
         try { client?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
+        try { udpReceiver?.close() } catch (_: Exception) { }
+        udpReceiver = null
         audioQueue.clear()
         releaseDecoder(clearConfig = true)
         releaseAudio()
