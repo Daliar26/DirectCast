@@ -36,6 +36,7 @@ class MainActivity : AppCompatActivity() {
     private var fileReceiver: FileTransferReceiver? = null
     @Volatile private var discoverySocket: DatagramSocket? = null
     @Volatile private var destroying = false
+    @Volatile private var searchingReceiver = false
     private val projectionRequest = 4107
     private val audioPermissionRequest = 4108
     private val filePickerRequest = 4109
@@ -76,18 +77,8 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(qualitySpinner, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
-            text = "Найти приёмник в сети"
-            setOnClickListener {
-                status.text = "Поиск устройства…"
-                io.execute {
-                    val found = NetworkUtils.discoverReceiverIp(1800)
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed) return@runOnUiThread
-                        if (found != null) ipInput.setText(found)
-                        status.text = if (found == null) "Не найдено. Запустите приём на втором телефоне или введите IP вручную." else "Найден приёмник: $found"
-                    }
-                }
-            }
+            text = "Я передатчик"
+            setOnClickListener { startAutomaticSenderSearch() }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
             text = "Транслировать экран"
@@ -122,12 +113,13 @@ class MainActivity : AppCompatActivity() {
             }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
-            text = "Принимать трансляцию и файлы"
+            text = "Я приёмник"
             setOnClickListener { startReceiver() }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
             text = "Остановить"
             setOnClickListener {
+                searchingReceiver = false
                 stopService(Intent(this@MainActivity, ScreenCastService::class.java))
                 receiver?.stop()
                 receiver = null
@@ -166,33 +158,80 @@ class MainActivity : AppCompatActivity() {
         status.text = "Приёмник запущен: экран — TCP 5001 + UDP 5003, файлы — TCP 5002."
     }
 
+    private fun startAutomaticSenderSearch() {
+        if (searchingReceiver) return
+        searchingReceiver = true
+        status.text = "Поиск приёмника в Wi-Fi сети…"
+        io.execute {
+            while (searchingReceiver && !destroying) {
+                val found = NetworkUtils.discoverReceiverIp(applicationContext, 1500)
+                if (found != null) {
+                    searchingReceiver = false
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || destroying) return@runOnUiThread
+                        pendingCaptureIp = found
+                        ipInput.setText(found)
+                        status.text = "Приёмник найден: $found. Подготовка подключения…"
+                        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), audioPermissionRequest)
+                        } else {
+                            launchProjectionConsent()
+                        }
+                    }
+                    break
+                }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && searchingReceiver) {
+                        status.text = "Ищу приёмник… Убедитесь, что на втором устройстве нажали «Я приёмник»."
+                    }
+                }
+            }
+        }
+    }
+
     private fun startDiscoveryResponder() {
         io.execute {
             var multicastLock: WifiManager.MulticastLock? = null
             try {
                 val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-                multicastLock = wifi.createMulticastLock("DirectCastDiscovery").apply { setReferenceCounted(false); acquire() }
-                val socket = DatagramSocket(NetworkUtils.DISCOVERY_PORT, InetAddress.getByName("0.0.0.0"))
-                socket.broadcast = true
-                discoverySocket = socket
-                if (destroying) {
-                    socket.close()
-                    return@execute
+                multicastLock = wifi.createMulticastLock("DirectCastDiscovery").apply {
+                    setReferenceCounted(false)
+                    acquire()
                 }
-                val buffer = ByteArray(128)
-                while (!destroying && !socket.isClosed) {
-                    val packet = DatagramPacket(buffer, buffer.size)
-                    socket.receive(packet)
-                    val request = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                    if (request == NetworkUtils.PROBE_PAYLOAD && receiver != null) {
-                        val response = "DIRECTCAST_RECEIVER_V1".toByteArray(Charsets.UTF_8)
-                        socket.send(DatagramPacket(response, response.size, packet.address, packet.port))
+                while (!destroying) {
+                    var socket: DatagramSocket? = null
+                    try {
+                        socket = DatagramSocket(NetworkUtils.DISCOVERY_PORT, InetAddress.getByName("0.0.0.0")).apply {
+                            broadcast = true
+                        }
+                        val connectivity = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                        val wifiNetwork = connectivity.allNetworks.firstOrNull { network ->
+                            connectivity.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+                        }
+                        if (wifiNetwork != null) {
+                            try { wifiNetwork.bindSocket(socket) } catch (_: Exception) { }
+                        }
+                        discoverySocket = socket
+                        val buffer = ByteArray(128)
+                        while (!destroying && !socket.isClosed) {
+                            val packet = DatagramPacket(buffer, buffer.size)
+                            socket.receive(packet)
+                            val request = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                            if (request == NetworkUtils.PROBE_PAYLOAD && receiver != null) {
+                                val response = "DIRECTCAST_RECEIVER_V1".toByteArray(Charsets.UTF_8)
+                                socket.send(DatagramPacket(response, response.size, packet.address, packet.port))
+                            }
+                        }
+                    } catch (_: Exception) {
+                        if (!destroying) {
+                            try { Thread.sleep(700L) } catch (_: InterruptedException) { break }
+                        }
+                    } finally {
+                        try { socket?.close() } catch (_: Exception) { }
+                        if (discoverySocket === socket) discoverySocket = null
                     }
                 }
-            } catch (_: Exception) { }
-            finally {
-                try { discoverySocket?.close() } catch (_: Exception) { }
-                discoverySocket = null
+            } finally {
                 try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) { }
             }
         }
