@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.directcast.net.NetworkUtils
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
@@ -16,6 +17,7 @@ object FileTransferClient {
     private const val ACK_OK = 1
 
     fun send(context: Context, uri: Uri, host: String, onProgress: (Long, Long) -> Unit) {
+        require(NetworkUtils.isPrivateIpv4(host)) { "Передача разрешена только на локальные IPv4-адреса" }
         val metadata = queryMetadata(context, uri)
         require(metadata.second in 0..MAX_FILE_BYTES) { "Не удалось определить размер файла или файл слишком большой" }
         val nameBytes = metadata.first.toByteArray(Charsets.UTF_8)
@@ -36,6 +38,7 @@ object FileTransferClient {
                 while (sent < metadata.second) {
                     val count = source.read(buffer, 0, minOf(buffer.size.toLong(), metadata.second - sent).toInt())
                     if (count < 0) throw IllegalStateException("Источник завершился раньше заявленного размера")
+                    if (count == 0) continue
                     output.write(buffer, 0, count)
                     digest.update(buffer, 0, count)
                     sent += count
