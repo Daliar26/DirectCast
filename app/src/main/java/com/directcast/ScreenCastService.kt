@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import com.directcast.net.NetworkUtils
 import com.directcast.sender.stream.TcpCastSender
 import com.directcast.sender.stream.AudioPlaybackSender
 import android.content.pm.PackageManager
@@ -64,7 +65,7 @@ class ScreenCastService : Service() {
     private fun startStreaming(intent: Intent) {
         try {
             val host = intent.getStringExtra(EXTRA_HOST)?.trim().orEmpty()
-            require(host.isNotBlank()) { "Не указан IP приёмника" }
+            require(NetworkUtils.isPrivateIpv4(host)) { "Разрешены только локальные IPv4-адреса" }
             val activeSocket = Socket().apply {
                 tcpNoDelay = true
                 keepAlive = true
