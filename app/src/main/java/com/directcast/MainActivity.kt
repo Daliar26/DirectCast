@@ -13,7 +13,6 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.ArrayAdapter
 import android.widget.TextView
@@ -93,21 +92,25 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
                 try {
-                    require(ip.isNotBlank())
-                    InetAddress.getByName(ip)
+                    require(NetworkUtils.isPrivateIpv4(ip)) { "Нужен локальный IPv4" }
                     pendingCaptureIp = ip
                     if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                         requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), audioPermissionRequest)
                     } else launchProjectionConsent()
                     status.text = "Ожидание разрешения на захват экрана…"
-                } catch (_: Exception) { status.text = "Укажите корректный IP приёмника." }
+                } catch (_: Exception) {
+                    status.text = "Введите локальный IP телефона-приёмника (10.x, 172.16–31.x или 192.168.x)."
+                }
             }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
             text = "Передать файл или видео"
             setOnClickListener {
                 val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
-                if (ip.isBlank()) { status.text = "Укажите IP телефона-приёмника."; return@setOnClickListener }
+                if (!NetworkUtils.isPrivateIpv4(ip)) {
+                    status.text = "Введите локальный IP телефона-приёмника."
+                    return@setOnClickListener
+                }
                 pendingCaptureIp = ip
                 val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
@@ -200,6 +203,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
     @Deprecated("Deprecated in Android API; retained for broad device compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -207,11 +211,15 @@ class MainActivity : AppCompatActivity() {
             if (resultCode == Activity.RESULT_OK && data?.data != null) {
                 val uri = data.data!!
                 val host = pendingCaptureIp ?: NetworkUtils.normalizeIpInput(ipInput.text.toString())
+                if (!NetworkUtils.isPrivateIpv4(host)) {
+                    status.text = "Передача отменена: разрешены только локальные IP."
+                    return
+                }
                 status.text = "Подготовка передачи файла…"
                 io.execute {
                     try {
                         FileTransferClient.send(this, uri, host) { sent, total ->
-                            val percent = (sent * 100 / total).toInt()
+                            val percent = if (total > 0) (sent * 100 / total).toInt() else 100
                             runOnUiThread { status.text = "Передача файла: $percent%" }
                         }
                         runOnUiThread { status.text = "Передача файла завершена." }
@@ -223,6 +231,10 @@ class MainActivity : AppCompatActivity() {
         } else if (requestCode == projectionRequest) {
             if (resultCode == Activity.RESULT_OK && data != null) {
                 val ip = pendingCaptureIp ?: NetworkUtils.normalizeIpInput(ipInput.text.toString())
+                if (!NetworkUtils.isPrivateIpv4(ip)) {
+                    status.text = "Трансляция отменена: разрешены только локальные IP."
+                    return
+                }
                 val intent = Intent(this, ScreenCastService::class.java).apply {
                     putExtra(ScreenCastService.EXTRA_RESULT_CODE, resultCode)
                     putExtra(ScreenCastService.EXTRA_RESULT_DATA, data)
