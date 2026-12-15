@@ -8,9 +8,10 @@ Android-to-Android local-network media transfer. No public server or cloud relay
 - Hardware H.264 encoding and decoding through MediaCodec.
 - Direct TCP video stream on port 5001, with bounded frame queue and stale-frame dropping.
 - Reverse TCP control message so the receiver can request a fresh keyframe.
-- Optional system playback capture on Android 10+ (48 kHz stereo PCM). Requires RECORD_AUDIO and source apps that allow playback capture. The app does not silently substitute microphone audio.
-- File and video transfer over a separate TCP connection on port 5002. Files are saved to Download/DirectCast and verified with SHA-256 before being published.
+- Optional system playback capture on Android 10+ (48 kHz stereo PCM). Requires RECORD_AUDIO and source apps that allow playback capture. The receiver drains PCM through a bounded queue on a separate worker so blocking AudioTrack writes do not stall video packet parsing.
+- File and video transfer over a separate TCP connection on port 5002. Files are saved to Download/DirectCast and verified with SHA-256 before being published; sender waits for receiver acknowledgement.
 - UDP receiver discovery on port 5000; manual IP entry remains available.
+- Manual connections and file-transfer client validate private/link-local IPv4 destinations; public IPs and hostnames are rejected.
 - Basic encoder bitrate adaptation based on local send duration and queue/drop pressure.
 
 ## How to use
@@ -27,7 +28,7 @@ Android-to-Android local-network media transfer. No public server or cloud relay
 | --- | --- | --- |
 | 5000 | UDP | Receiver discovery |
 | 5001 | TCP | Live H.264 video, optional PCM audio, telemetry, reverse keyframe control |
-| 5002 | TCP | Reliable file/video transfer with SHA-256 integrity check |
+| 5002 | TCP | Reliable file/video transfer with SHA-256 integrity check and receiver acknowledgement |
 
 ## Important limitations / validation still required
 
