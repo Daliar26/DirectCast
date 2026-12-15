@@ -20,10 +20,7 @@ data class VideoFragment(
     val payload: ByteArray
 )
 
-/**
- * Small MTU-safe UDP framing for low-latency H.264 frames.
- * A damaged/incomplete frame is discarded as a whole; callers should request an IDR.
- */
+/** Small MTU-safe UDP framing for low-latency H.264 frames. */
 object UdpVideoProtocol {
     const val MAGIC = 0x44435631 // "DCV1"
     const val HEADER_BYTES = 21
@@ -40,14 +37,9 @@ object UdpVideoProtocol {
             val start = index * MAX_FRAGMENT_BYTES
             val length = minOf(MAX_FRAGMENT_BYTES, payload.size - start)
             ByteBuffer.allocate(HEADER_BYTES + length).order(ByteOrder.BIG_ENDIAN)
-                .putInt(MAGIC)
-                .putInt(frameId)
-                .putLong(ptsUs)
-                .put(flags.toByte())
-                .putShort(index.toShort())
-                .putShort(count.toShort())
-                .put(payload, start, length)
-                .array()
+                .putInt(MAGIC).putInt(frameId).putLong(ptsUs).put(flags.toByte())
+                .putShort(index.toShort()).putShort(count.toShort())
+                .put(payload, start, length).array()
         }
     }
 
@@ -65,16 +57,15 @@ object UdpVideoProtocol {
             val payload = ByteArray(input.remaining())
             input.get(payload)
             VideoFragment(frameId, ptsUs, flags, index, count, payload)
-        } catch (_: Exception) {
-            null
-        }
+        } catch (_: Exception) { null }
     }
 }
 
-/** Bounded, timeout-based reassembly. It never waits for a missing UDP fragment. */
+/** Bounded, timeout-based reassembly. Incomplete frames are discarded, never awaited. */
 class UdpVideoFrameAssembler(
     private val maxPendingFrames: Int = 8,
-    private val maxFrameAgeMs: Long = 150L
+    private val maxFrameAgeMs: Long = 150L,
+    private val maxPendingBytes: Int = 24 * 1024 * 1024
 ) {
     private data class PartialFrame(
         val ptsUs: Long,
@@ -86,62 +77,73 @@ class UdpVideoFrameAssembler(
     )
 
     private val pending = LinkedHashMap<Int, PartialFrame>()
+    private var pendingBytes = 0
 
     @Synchronized
     fun accept(fragment: VideoFragment, nowNs: Long = System.nanoTime()): AssembledVideoFrame? {
         expire(nowNs)
         var frame = pending[fragment.frameId]
         if (frame == null) {
-            while (pending.size >= maxPendingFrames.coerceAtLeast(1)) {
-                val oldest = pending.entries.iterator()
-                if (oldest.hasNext()) { oldest.next(); oldest.remove() } else break
-            }
+            while (pending.size >= maxPendingFrames.coerceAtLeast(1)) removeOldest()
             frame = PartialFrame(fragment.ptsUs, fragment.flags, arrayOfNulls(fragment.count), nowNs)
             pending[fragment.frameId] = frame
         }
         if (frame.ptsUs != fragment.ptsUs || frame.flags != fragment.flags ||
             frame.fragments.size != fragment.count) {
-            pending.remove(fragment.frameId)
+            removeFrame(fragment.frameId)
             return null
         }
         if (frame.fragments[fragment.index] != null) return null
-        if (frame.receivedBytes + fragment.payload.size > UdpVideoProtocol.MAX_FRAME_BYTES) {
-            pending.remove(fragment.frameId)
+        if (frame.receivedBytes + fragment.payload.size > UdpVideoProtocol.MAX_FRAME_BYTES ||
+            pendingBytes + fragment.payload.size > maxPendingBytes) {
+            removeFrame(fragment.frameId)
             return null
         }
         frame.fragments[fragment.index] = fragment.payload
         frame.receivedBytes += fragment.payload.size
+        pendingBytes += fragment.payload.size
         frame.receivedCount++
         if (frame.receivedCount != frame.fragments.size) return null
 
         val combined = ByteArray(frame.receivedBytes)
         var offset = 0
-        frame.fragments.forEach { part ->
-            val bytes = part ?: return null
+        for (part in frame.fragments) {
+            val bytes = part ?: run { removeFrame(fragment.frameId); return null }
             bytes.copyInto(combined, offset)
             offset += bytes.size
         }
-        pending.remove(fragment.frameId)
+        removeFrame(fragment.frameId)
         return AssembledVideoFrame(fragment.frameId, frame.ptsUs, frame.flags, combined)
+    }
+
+    private fun removeFrame(id: Int) {
+        val removed = pending.remove(id) ?: return
+        pendingBytes = (pendingBytes - removed.receivedBytes).coerceAtLeast(0)
+    }
+
+    private fun removeOldest() {
+        val first = pending.entries.iterator()
+        if (first.hasNext()) {
+            val entry = first.next()
+            pendingBytes = (pendingBytes - entry.value.receivedBytes).coerceAtLeast(0)
+            first.remove()
+        }
     }
 
     @Synchronized
     fun expire(nowNs: Long = System.nanoTime()): Int {
         val maxAgeNs = maxFrameAgeMs * 1_000_000L
-        val iterator = pending.values.iterator()
-        var removed = 0
-        while (iterator.hasNext()) {
-            if (nowNs - iterator.next().createdAtNs > maxAgeNs) {
-                iterator.remove()
-                removed++
-            }
-        }
-        return removed
+        val expired = pending.entries.filter { nowNs - it.value.createdAtNs > maxAgeNs }.map { it.key }
+        expired.forEach { removeFrame(it) }
+        return expired.size
     }
 
     @Synchronized
-    fun clear() { pending.clear() }
+    fun clear() { pending.clear(); pendingBytes = 0 }
 
     @Synchronized
     fun pendingCount(): Int = pending.size
+
+    @Synchronized
+    fun pendingByteCount(): Int = pendingBytes
 }
