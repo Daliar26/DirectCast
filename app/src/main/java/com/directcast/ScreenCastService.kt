@@ -74,7 +74,10 @@ class ScreenCastService : Service() {
                 connect(InetSocketAddress(host, 5001), 6000)
             }
             socket = activeSocket
-            check(!destroyed.get()) { "Служба остановлена" }
+            if (destroyed.get()) {
+                try { activeSocket.close() } catch (_: Exception) { }
+                return
+            }
             val streamOutput: OutputStream = activeSocket.getOutputStream()
 
             val metrics = DisplayMetrics()
@@ -113,7 +116,11 @@ class ScreenCastService : Service() {
             )
             sender = stream
             val inputSurface = stream.start()
-            check(!destroyed.get()) { "Служба остановлена" }
+            if (destroyed.get()) {
+                stream.stop()
+                try { activeSocket.close() } catch (_: Exception) { }
+                return
+            }
 
             controlThread = Thread({
                 try {
@@ -137,7 +144,7 @@ class ScreenCastService : Service() {
                     audioSender = AudioPlaybackSender(activeProjection, streamOutput).also { it.start() }
                 } catch (audioError: Exception) {
                     android.os.Handler(mainLooper).post {
-                        android.widget.Toast.makeText(this, "Звук недоступен: ${audioError.message}", android.widget.Toast.LENGTH_LONG).show()
+                        if (!destroyed.get()) android.widget.Toast.makeText(this, "Звук недоступен: ${audioError.message}", android.widget.Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -146,13 +153,31 @@ class ScreenCastService : Service() {
                 "DirectCast-Capture", stream.outputWidth, stream.outputHeight, metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, inputSurface, null, null
             )
+            if (destroyed.get()) {
+                try { display?.release() } catch (_: Exception) { }
+                display = null
+                stream.stop()
+                return
+            }
             android.os.Handler(mainLooper).post {
-                android.widget.Toast.makeText(this, "DirectCast: трансляция запущена", android.widget.Toast.LENGTH_SHORT).show()
+                if (!destroyed.get()) android.widget.Toast.makeText(this, "DirectCast: трансляция запущена", android.widget.Toast.LENGTH_SHORT).show()
             }
         } catch (e: Exception) {
+            try { display?.release() } catch (_: Exception) { }
+            display = null
+            try { controlThread?.interrupt() } catch (_: Exception) { }
+            controlThread = null
+            try { audioSender?.stop() } catch (_: Exception) { }
+            audioSender = null
+            try { sender?.stop() } catch (_: Exception) { }
+            sender = null
+            try { socket?.close() } catch (_: Exception) { }
+            socket = null
+            try { projection?.stop() } catch (_: Exception) { }
+            projection = null
             if (!destroyed.get()) {
                 android.os.Handler(mainLooper).post {
-                    android.widget.Toast.makeText(this, "DirectCast: " + (e.message ?: "ошибка подключения"), android.widget.Toast.LENGTH_LONG).show()
+                    if (!destroyed.get()) android.widget.Toast.makeText(this, "DirectCast: " + (e.message ?: "ошибка подключения"), android.widget.Toast.LENGTH_LONG).show()
                 }
                 stopSelf()
             }
