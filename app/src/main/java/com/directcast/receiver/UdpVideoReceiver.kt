@@ -21,6 +21,14 @@ class UdpVideoReceiver(
         if (!running.compareAndSet(false, true)) return
         worker = Thread({
             val assembler = UdpVideoFrameAssembler()
+            var lastLossSignalNs = 0L
+            fun signalLossThrottled() {
+                val now = System.nanoTime()
+                if (now - lastLossSignalNs >= 300_000_000L) {
+                    lastLossSignalNs = now
+                    onLoss()
+                }
+            }
             try {
                 val listening = DatagramSocket(port).apply { soTimeout = 50 }
                 socket = listening
@@ -36,10 +44,10 @@ class UdpVideoReceiver(
                     } catch (_: SocketTimeoutException) {
                         // Polling also expires incomplete frames so loss never stalls the stream.
                     }
-                    if (assembler.expire() > 0) onLoss()
+                    if (assembler.expire() > 0) signalLossThrottled()
                 }
-            } catch (e: Exception) {
-                if (running.get()) onLoss()
+            } catch (_: Exception) {
+                if (running.get()) signalLossThrottled()
             } finally {
                 assembler.clear()
                 running.set(false)
@@ -51,5 +59,8 @@ class UdpVideoReceiver(
         running.set(false)
         try { socket?.close() } catch (_: Exception) { }
         try { worker?.interrupt() } catch (_: Exception) { }
+        try { worker?.join(500L) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        worker = null
+        socket = null
     }
 }
