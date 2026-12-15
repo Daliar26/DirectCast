@@ -16,6 +16,8 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.ArrayAdapter
 import android.widget.TextView
+import android.widget.ScrollView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.directcast.net.NetworkUtils
 import com.directcast.receiver.TcpCastReceiver
@@ -84,32 +86,33 @@ class MainActivity : AppCompatActivity() {
             text = "Транслировать экран"
             setOnClickListener {
                 val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
-                try {
-                    require(NetworkUtils.isPrivateIpv4(ip)) { "Нужен локальный IPv4" }
-                    pendingCaptureIp = ip
-                    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), audioPermissionRequest)
-                    } else launchProjectionConsent()
-                    status.text = "Ожидание разрешения на захват экрана…"
-                } catch (_: Exception) {
-                    status.text = "Введите локальный IP телефона-приёмника (10.x, 172.16–31.x или 192.168.x)."
-                }
+                if (NetworkUtils.isPrivateIpv4(ip)) requestScreenCapture(ip)
+                else startAutomaticSenderSearch()
             }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
             text = "Передать файл или видео"
             setOnClickListener {
                 val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
-                if (!NetworkUtils.isPrivateIpv4(ip)) {
-                    status.text = "Введите локальный IP телефона-приёмника."
-                    return@setOnClickListener
+                if (NetworkUtils.isPrivateIpv4(ip)) {
+                    openFilePickerFor(ip)
+                } else {
+                    status.text = "Ищу приёмник перед выбором файла…"
+                    Toast.makeText(this@MainActivity, "Поиск приёмника в локальной сети", Toast.LENGTH_SHORT).show()
+                    io.execute {
+                        var found: String? = null
+                        while (!destroying && found == null) {
+                            found = NetworkUtils.discoverReceiverIp(applicationContext, 1800)
+                        }
+                        val address = found
+                        runOnUiThread {
+                            if (address != null && !isFinishing && !isDestroyed) {
+                                ipInput.setText(address)
+                                openFilePickerFor(address)
+                            }
+                        }
+                    }
                 }
-                pendingCaptureIp = ip
-                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                }
-                startActivityForResult(pick, filePickerRequest)
             }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
@@ -141,11 +144,43 @@ class MainActivity : AppCompatActivity() {
             override fun surfaceDestroyed(holder: SurfaceHolder) { receiver?.setSurface(null) }
         })
         root.addView(surfaceView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 320))
-        setContentView(root)
+        setContentView(ScrollView(this).apply {
+            isFillViewport = true
+            addView(root, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        })
+    }
+
+    private fun openFilePickerFor(ip: String) {
+        pendingCaptureIp = ip
+        status.text = "Приёмник найден: $ip. Выберите файл для отправки."
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            startActivityForResult(pick, filePickerRequest)
+        } catch (e: Exception) {
+            status.text = "Не удалось открыть выбор файла: " + e.message
+            Toast.makeText(this, "Не удалось открыть выбор файла", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun requestScreenCapture(ip: String) {
+        pendingCaptureIp = ip
+        status.text = "Подготовка трансляции на $ip…"
+        Toast.makeText(this, "Подключение к приёмнику $ip", Toast.LENGTH_SHORT).show()
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), audioPermissionRequest)
+        } else {
+            launchProjectionConsent()
+        }
     }
 
     private fun startReceiver() {
-        if (receiver != null) return
+        if (receiver != null) {
+            status.text = "Приёмник уже запущен."
+            return
+        }
         receiver = TcpCastReceiver { message -> runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message } }.also {
             if (surfaceView.holder.surface?.isValid == true) it.setSurface(surfaceView.holder.surface)
             it.start()
@@ -155,13 +190,15 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message }
             }).also { it.start() }
         }
-        status.text = "Приёмник запущен: экран — TCP 5001 + UDP 5003, файлы — TCP 5002."
+        status.text = "Приёмник запущен. Ожидаю передатчик и файлы…"
+        Toast.makeText(this, "DirectCast: приёмник запущен", Toast.LENGTH_SHORT).show()
     }
 
     private fun startAutomaticSenderSearch() {
         if (searchingReceiver) return
         searchingReceiver = true
         status.text = "Поиск приёмника в Wi-Fi сети…"
+        Toast.makeText(this, "Ищу приёмник в этой Wi-Fi сети", Toast.LENGTH_SHORT).show()
         io.execute {
             while (searchingReceiver && !destroying) {
                 val found = NetworkUtils.discoverReceiverIp(applicationContext, 1500)
