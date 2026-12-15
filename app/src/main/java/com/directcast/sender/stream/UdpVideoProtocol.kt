@@ -4,21 +4,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.LinkedHashMap
 
-data class AssembledVideoFrame(
-    val frameId: Int,
-    val ptsUs: Long,
-    val flags: Int,
-    val payload: ByteArray
-)
-
-data class VideoFragment(
-    val frameId: Int,
-    val ptsUs: Long,
-    val flags: Int,
-    val index: Int,
-    val count: Int,
-    val payload: ByteArray
-)
+data class AssembledVideoFrame(val frameId: Int, val ptsUs: Long, val flags: Int, val payload: ByteArray)
+data class VideoFragment(val frameId: Int, val ptsUs: Long, val flags: Int, val index: Int, val count: Int, val payload: ByteArray)
 
 /** Small MTU-safe UDP framing for low-latency H.264 frames. */
 object UdpVideoProtocol {
@@ -29,18 +16,28 @@ object UdpVideoProtocol {
     const val MAX_FRAME_BYTES = 16 * 1024 * 1024
     const val MAX_FRAGMENTS = (MAX_FRAME_BYTES + MAX_FRAGMENT_BYTES - 1) / MAX_FRAGMENT_BYTES
 
-    fun fragment(frameId: Int, ptsUs: Long, flags: Int, payload: ByteArray): List<ByteArray> {
+    fun forEachFragment(frameId: Int, ptsUs: Long, flags: Int, payload: ByteArray, send: (ByteArray) -> Unit): Int {
         require(payload.isNotEmpty()) { "Empty video frame" }
         require(payload.size <= MAX_FRAME_BYTES) { "Video frame is too large" }
         val count = (payload.size + MAX_FRAGMENT_BYTES - 1) / MAX_FRAGMENT_BYTES
-        return List(count) { index ->
+        var totalBytes = 0
+        for (index in 0 until count) {
             val start = index * MAX_FRAGMENT_BYTES
             val length = minOf(MAX_FRAGMENT_BYTES, payload.size - start)
-            ByteBuffer.allocate(HEADER_BYTES + length).order(ByteOrder.BIG_ENDIAN)
+            val datagram = ByteBuffer.allocate(HEADER_BYTES + length).order(ByteOrder.BIG_ENDIAN)
                 .putInt(MAGIC).putInt(frameId).putLong(ptsUs).put(flags.toByte())
                 .putShort(index.toShort()).putShort(count.toShort())
                 .put(payload, start, length).array()
+            send(datagram)
+            totalBytes += datagram.size
         }
+        return totalBytes
+    }
+
+    fun fragment(frameId: Int, ptsUs: Long, flags: Int, payload: ByteArray): List<ByteArray> {
+        val result = ArrayList<ByteArray>()
+        forEachFragment(frameId, ptsUs, flags, payload) { result.add(it) }
+        return result
     }
 
     fun parse(datagram: ByteArray, length: Int = datagram.size): VideoFragment? {
@@ -53,7 +50,7 @@ object UdpVideoProtocol {
             val flags = input.get().toInt() and 0xff
             val index = input.short.toInt() and 0xffff
             val count = input.short.toInt() and 0xffff
-            if (count !in 1..MAX_FRAGMENTS || index !in 0 until count) return null
+            if (count !in 1..MAX_FRAGMENTS || index !in 0 until count || flags and 0xfc != 0) return null
             val payload = ByteArray(input.remaining())
             input.get(payload)
             VideoFragment(frameId, ptsUs, flags, index, count, payload)
@@ -88,12 +85,11 @@ class UdpVideoFrameAssembler(
             frame = PartialFrame(fragment.ptsUs, fragment.flags, arrayOfNulls(fragment.count), nowNs)
             pending[fragment.frameId] = frame
         }
-        if (frame.ptsUs != fragment.ptsUs || frame.flags != fragment.flags ||
-            frame.fragments.size != fragment.count) {
+        if (frame.ptsUs != fragment.ptsUs || frame.flags != fragment.flags || frame.fragments.size != fragment.count) {
             removeFrame(fragment.frameId)
             return null
         }
-        if (frame.fragments[fragment.index] != null) return null
+        if (fragment.index !in frame.fragments.indices || frame.fragments[fragment.index] != null) return null
         if (frame.receivedBytes + fragment.payload.size > UdpVideoProtocol.MAX_FRAME_BYTES ||
             pendingBytes + fragment.payload.size > maxPendingBytes) {
             removeFrame(fragment.frameId)
@@ -132,18 +128,12 @@ class UdpVideoFrameAssembler(
 
     @Synchronized
     fun expire(nowNs: Long = System.nanoTime()): Int {
-        val maxAgeNs = maxFrameAgeMs * 1_000_000L
-        val expired = pending.entries.filter { nowNs - it.value.createdAtNs > maxAgeNs }.map { it.key }
+        val expired = pending.entries.filter { nowNs - it.value.createdAtNs > maxFrameAgeMs * 1_000_000L }.map { it.key }
         expired.forEach { removeFrame(it) }
         return expired.size
     }
 
-    @Synchronized
-    fun clear() { pending.clear(); pendingBytes = 0 }
-
-    @Synchronized
-    fun pendingCount(): Int = pending.size
-
-    @Synchronized
-    fun pendingByteCount(): Int = pendingBytes
+    @Synchronized fun clear() { pending.clear(); pendingBytes = 0 }
+    @Synchronized fun pendingCount(): Int = pending.size
+    @Synchronized fun pendingByteCount(): Int = pendingBytes
 }
