@@ -13,6 +13,7 @@ import java.security.MessageDigest
 object FileTransferClient {
     private const val PORT = 5002
     private const val MAX_FILE_BYTES = 8L * 1024L * 1024L * 1024L
+    private const val ACK_OK = 1
 
     fun send(context: Context, uri: Uri, host: String, onProgress: (Long, Long) -> Unit) {
         val metadata = queryMetadata(context, uri)
@@ -23,6 +24,7 @@ object FileTransferClient {
         input.use { source ->
             Socket().use { socket ->
                 socket.tcpNoDelay = true
+                socket.soTimeout = 120_000
                 socket.connect(InetSocketAddress(host, PORT), 10_000)
                 val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 256 * 1024))
                 output.writeInt(nameBytes.size)
@@ -41,6 +43,9 @@ object FileTransferClient {
                 }
                 output.write(digest.digest())
                 output.flush()
+                socket.shutdownOutput()
+                val ack = socket.getInputStream().read()
+                check(ack == ACK_OK) { "Приёмник не подтвердил сохранение файла (код: $ack)" }
             }
         }
     }
