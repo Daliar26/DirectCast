@@ -38,7 +38,7 @@ class FileTransferReceiver(
                 while (running.get()) {
                     val socket = listening.accept()
                     client = socket
-                    socket.soTimeout = 30_000
+                    socket.soTimeout = 120_000
                     try { receiveOne(socket) }
                     catch (e: Exception) { onStatus("Ошибка передачи файла: ${e.message}") }
                     finally { try { socket.close() } catch (_: Exception) { }; client = null }
@@ -80,6 +80,7 @@ class FileTransferReceiver(
                 while (remaining > 0) {
                     val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                     if (count < 0) throw IllegalStateException("Соединение оборвалось: $received из $size байт")
+                    if (count == 0) continue
                     out.write(buffer, 0, count)
                     digest.update(buffer, 0, count)
                     remaining -= count
