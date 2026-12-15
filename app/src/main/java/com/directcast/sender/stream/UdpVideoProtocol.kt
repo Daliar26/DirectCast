@@ -16,6 +16,9 @@ object UdpVideoProtocol {
     const val MAX_FRAME_BYTES = 16 * 1024 * 1024
     const val MAX_FRAGMENTS = (MAX_FRAME_BYTES + MAX_FRAGMENT_BYTES - 1) / MAX_FRAGMENT_BYTES
 
+    /** Sequence comparison remains valid across signed Int wrap for nearby frame IDs. */
+    fun isNewerFrameId(candidate: Int, previous: Int): Boolean = (candidate - previous) > 0
+
     fun forEachFragment(frameId: Int, ptsUs: Long, flags: Int, payload: ByteArray, send: (ByteArray) -> Unit): Int {
         require(payload.isNotEmpty()) { "Empty video frame" }
         require(payload.size <= MAX_FRAME_BYTES) { "Video frame is too large" }
