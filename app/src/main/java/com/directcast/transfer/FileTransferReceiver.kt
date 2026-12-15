@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import com.directcast.net.NetworkUtils
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.File
@@ -37,6 +38,12 @@ class FileTransferReceiver(
                 onStatus("Приём файлов готов. Порт $port.")
                 while (running.get()) {
                     val socket = listening.accept()
+                    val remoteHost = socket.inetAddress.hostAddress.orEmpty()
+                    if (!NetworkUtils.isPrivateIpv4(remoteHost)) {
+                        try { socket.close() } catch (_: Exception) { }
+                        onStatus("Отклонено файловое соединение не из локальной сети.")
+                        continue
+                    }
                     client = socket
                     socket.soTimeout = 120_000
                     try { receiveOne(socket) }
