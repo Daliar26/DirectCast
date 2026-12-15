@@ -29,5 +29,8 @@ class NetworkUtilsTest {
         assertFalse(NetworkUtils.isPrivateIpv4("example.com"))
         assertFalse(NetworkUtils.isPrivateIpv4("192.168.1.999"))
         assertFalse(NetworkUtils.isPrivateIpv4("127.0.0.1"))
+        assertFalse(NetworkUtils.isPrivateIpv4("192.168.001.020"))
+        assertFalse(NetworkUtils.isPrivateIpv4("+192.168.1.20"))
+        assertFalse(NetworkUtils.isPrivateIpv4("192.168.1.20 "))
     }
 }
