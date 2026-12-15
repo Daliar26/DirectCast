@@ -26,6 +26,7 @@ class TcpCastSender(
 
     private var configured: ConfiguredEncoder? = null
     @Volatile private var udpSender: UdpVideoSender? = null
+    @Volatile private var latestCodecConfig: EncodedPacket? = null
 
     val outputWidth: Int get() = configured?.width ?: width
     val outputHeight: Int get() = configured?.height ?: height
@@ -87,6 +88,7 @@ class TcpCastSender(
         try { telemetryThread?.join(1500L) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         try { udpSender?.close() } catch (_: Exception) { }
         udpSender = null
+        latestCodecConfig = null
 
         val old = configured
         configured = null
@@ -127,14 +129,24 @@ class TcpCastSender(
         }
     }
 
+    private fun sendEncodedPacket(packet: EncodedPacket): Int {
+        val flags = (if (packet.isKeyFrame) 1 else 0) or (if (packet.isConfig) 2 else 0)
+        return (udpSender ?: error("UDP sender is not initialized"))
+            .send(frameIds.getAndIncrement(), packet.ptsUs, flags, packet.payload)
+    }
+
     private fun sendLoop() {
         while (running.get()) {
             val pkt = frameQueue.poll(50L) ?: continue
-            val flags = (if (pkt.isKeyFrame) 1 else 0) or (if (pkt.isConfig) 2 else 0)
             val t0 = System.nanoTime()
             val wireBytes = try {
-                (udpSender ?: error("UDP sender is not initialized"))
-                    .send(frameIds.getAndIncrement(), pkt.ptsUs, flags, pkt.payload)
+                if (pkt.isConfig) latestCodecConfig = pkt
+                var totalBytes = 0
+                // Re-send SPS/PPS before every IDR so a lost config datagram cannot
+                // leave the receiver unable to recover after packet loss/reconnect.
+                if (pkt.isKeyFrame) latestCodecConfig?.let { totalBytes += sendEncodedPacket(it) }
+                totalBytes += sendEncodedPacket(pkt)
+                totalBytes
             } catch (_: Exception) {
                 running.set(false)
                 break
