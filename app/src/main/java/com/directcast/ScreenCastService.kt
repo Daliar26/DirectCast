@@ -31,6 +31,8 @@ class ScreenCastService : Service() {
         const val EXTRA_HOST = "receiver_host"
         const val EXTRA_QUALITY_MODE = "quality_mode"
         private const val CHANNEL_ID = "directcast_stream"
+        private const val CONTROL_REQUEST_KEYFRAME = 5
+        private const val CONTROL_NETWORK_LOSS = 6
     }
 
     private var projection: MediaProjection? = null
@@ -101,7 +103,14 @@ class ScreenCastService : Service() {
             }, android.os.Handler(mainLooper))
 
             val initialBitrate = when (qualityMode) { 0 -> 2_500_000; 2 -> 6_000_000; else -> 4_000_000 }
-            val stream = TcpCastSender(streamOutput, width, height, fps, initialBitrate)
+            val stream = TcpCastSender(
+                outputStream = streamOutput,
+                width = width,
+                height = height,
+                fps = fps,
+                initialBitrateBps = initialBitrate,
+                udpHost = host
+            )
             sender = stream
             val inputSurface = stream.start()
             check(!destroyed.get()) { "Служба остановлена" }
@@ -113,8 +122,11 @@ class ScreenCastService : Service() {
                         val type = input.readUnsignedByte()
                         val length = input.readInt()
                         if (length < 0 || length > 1024) break
-                        if (type == 5 && length == 0) stream.requestSyncFrame()
-                        else if (length > 0) input.readFully(ByteArray(length))
+                        when {
+                            type == CONTROL_REQUEST_KEYFRAME && length == 0 -> stream.requestSyncFrame()
+                            type == CONTROL_NETWORK_LOSS && length == 0 -> stream.onNetworkLoss()
+                            length > 0 -> input.readFully(ByteArray(length))
+                        }
                     }
                 } catch (_: Exception) { }
             }, "DirectCast-Control").apply { start() }
