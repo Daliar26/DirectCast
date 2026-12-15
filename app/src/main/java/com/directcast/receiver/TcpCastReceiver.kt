@@ -12,6 +12,8 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class TcpCastReceiver(private val onStatus: (String) -> Unit) {
@@ -21,11 +23,12 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         private const val VIDEO_PACKET = 1
         private const val TELEMETRY_PACKET = 2
         private const val STREAM_INFO_PACKET = 3
-    private const val AUDIO_PACKET = 4
-    private const val CONTROL_REQUEST_KEYFRAME = 5
+        private const val AUDIO_PACKET = 4
+        private const val CONTROL_REQUEST_KEYFRAME = 5
     }
 
     private val running = AtomicBoolean(false)
+    private val audioQueue = ArrayBlockingQueue<ByteArray>(24)
     @Volatile private var outputSurface: Surface? = null
     @Volatile private var server: ServerSocket? = null
     @Volatile private var client: Socket? = null
@@ -35,6 +38,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
     @Volatile private var codecConfig: ByteArray? = null
     @Volatile private var videoWidth = 1280
     @Volatile private var videoHeight = 720
+    @Volatile private var audioThread: Thread? = null
 
     @Synchronized
     fun setSurface(surface: Surface?) {
@@ -44,6 +48,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
+        audioThread = Thread({ audioPlaybackLoop() }, "DirectCast-AudioPlayback").apply { start() }
         Thread({
             try {
                 val listening = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(PORT)) }
@@ -57,6 +62,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                     onStatus("Подключён отправитель: ${accepted.inetAddress.hostAddress}")
                     receiveLoop(accepted)
                     releaseDecoder(clearConfig = true)
+                    audioQueue.clear()
                     releaseAudio()
                     try { accepted.close() } catch (_: Exception) { }
                     client = null
@@ -68,9 +74,11 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
             } finally {
                 running.set(false)
                 releaseDecoder(clearConfig = true)
+                audioQueue.clear()
                 releaseAudio()
+                audioThread?.interrupt()
             }
-        }, "DirectCast-TcpReceiver").start()
+        }, "DirectCast-TcpReceiver").apply { start() }
     }
 
     private fun receiveLoop(socket: Socket) {
@@ -84,7 +92,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
             when (type) {
                 VIDEO_PACKET -> handleVideoPacket(payload)
                 TELEMETRY_PACKET -> Unit
-                AUDIO_PACKET -> handleAudioPacket(payload)
+                AUDIO_PACKET -> enqueueAudioPacket(payload)
                 STREAM_INFO_PACKET -> {
                     if (payload.size == 8) {
                         val buffer = java.nio.ByteBuffer.wrap(payload)
@@ -98,11 +106,27 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         }
     }
 
+    private fun enqueueAudioPacket(payload: ByteArray) {
+        if (payload.size <= 8 || (payload.size - 8) % 4 != 0) return
+        // Keep latency bounded: discard the oldest PCM chunk if playback falls behind.
+        if (!audioQueue.offer(payload)) {
+            audioQueue.poll()
+            audioQueue.offer(payload)
+        }
+    }
+
+    private fun audioPlaybackLoop() {
+        while (running.get() || audioQueue.isNotEmpty()) {
+            val payload = try { audioQueue.poll(100, TimeUnit.MILLISECONDS) }
+            catch (_: InterruptedException) { if (!running.get()) break else continue }
+            if (payload != null) handleAudioPacket(payload)
+        }
+    }
+
     @Synchronized
     private fun handleAudioPacket(payload: ByteArray) {
         if (payload.size <= 8) return
         val pcmSize = payload.size - 8
-        if (pcmSize % 4 != 0) return
         val track = audioTrack ?: run {
             try {
                 val format = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(48_000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
@@ -261,7 +285,9 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         running.set(false)
         try { client?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
+        audioQueue.clear()
         releaseDecoder(clearConfig = true)
         releaseAudio()
+        audioThread?.interrupt()
     }
 }
