@@ -1,0 +1,55 @@
+package com.directcast.receiver
+
+import com.directcast.sender.stream.UdpVideoFrameAssembler
+import com.directcast.sender.stream.UdpVideoProtocol
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+
+class UdpVideoReceiver(
+    private val port: Int = 5003,
+    private val onFrame: (Long, Int, ByteArray) -> Unit,
+    private val onLoss: () -> Unit
+) : AutoCloseable {
+    private val running = AtomicBoolean(false)
+    @Volatile private var socket: DatagramSocket? = null
+    @Volatile private var worker: Thread? = null
+
+    fun start(expectedSender: InetAddress) {
+        if (!running.compareAndSet(false, true)) return
+        worker = Thread({
+            val assembler = UdpVideoFrameAssembler()
+            try {
+                val listening = DatagramSocket(port).apply { soTimeout = 50 }
+                socket = listening
+                val buffer = ByteArray(UdpVideoProtocol.MAX_DATAGRAM_BYTES)
+                while (running.get() && !listening.isClosed) {
+                    try {
+                        val packet = DatagramPacket(buffer, buffer.size)
+                        listening.receive(packet)
+                        if (packet.address != expectedSender) continue
+                        val fragment = UdpVideoProtocol.parse(packet.data, packet.length) ?: continue
+                        val frame = assembler.accept(fragment)
+                        if (frame != null) onFrame(frame.ptsUs, frame.flags, frame.payload)
+                    } catch (_: SocketTimeoutException) {
+                        // Polling also expires incomplete frames so loss never stalls the stream.
+                    }
+                    if (assembler.expire() > 0) onLoss()
+                }
+            } catch (e: Exception) {
+                if (running.get()) onLoss()
+            } finally {
+                assembler.clear()
+                running.set(false)
+            }
+        }, "DirectCast-UdpVideoReceiver").apply { start() }
+    }
+
+    override fun close() {
+        running.set(false)
+        try { socket?.close() } catch (_: Exception) { }
+        try { worker?.interrupt() } catch (_: Exception) { }
+    }
+}
