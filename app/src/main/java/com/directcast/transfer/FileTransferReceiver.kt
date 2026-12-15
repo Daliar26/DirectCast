@@ -8,7 +8,6 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import java.io.BufferedInputStream
 import java.io.DataInputStream
-import java.io.File
 import java.net.ServerSocket
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
@@ -21,6 +20,7 @@ class FileTransferReceiver(
     companion object {
         private const val MAX_NAME_BYTES = 1024
         private const val MAX_FILE_BYTES = 8L * 1024L * 1024L * 1024L
+        private const val ACK_OK = 1
     }
 
     private val running = AtomicBoolean(false)
@@ -88,7 +88,15 @@ class FileTransferReceiver(
             val expectedDigest = ByteArray(32)
             input.readFully(expectedDigest)
             require(MessageDigest.isEqual(expectedDigest, digest.digest())) { "Контрольная сумма файла не совпала" }
-            context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            val published = context.contentResolver.update(
+                uri,
+                ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
+                null,
+                null
+            )
+            check(published > 0) { "Не удалось опубликовать принятый файл" }
+            socket.getOutputStream().write(ACK_OK)
+            socket.getOutputStream().flush()
             onStatus("Файл сохранён: $name (${size / 1024} КБ), папка Download/DirectCast")
         } catch (e: Exception) {
             context.contentResolver.delete(uri, null, null)
