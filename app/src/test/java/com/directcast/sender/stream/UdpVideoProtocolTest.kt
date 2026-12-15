@@ -1,0 +1,58 @@
+package com.directcast.sender.stream
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UdpVideoProtocolTest {
+    @Test
+    fun fragmentsAndReassemblesOutOfOrder() {
+        val payload = ByteArray(5000) { (it % 251).toByte() }
+        val packets = UdpVideoProtocol.fragment(42, 123456L, 1, payload)
+        assertTrue(packets.all { it.size <= UdpVideoProtocol.MAX_DATAGRAM_BYTES })
+        val assembler = UdpVideoFrameAssembler()
+        var assembled: AssembledVideoFrame? = null
+        packets.reversed().forEach { packet ->
+            val fragment = UdpVideoProtocol.parse(packet)
+            assertNotNull(fragment)
+            assembled = assembler.accept(fragment!!) ?: assembled
+        }
+        assertNotNull(assembled)
+        assertEquals(42, assembled!!.frameId)
+        assertEquals(123456L, assembled!!.ptsUs)
+        assertEquals(1, assembled!!.flags)
+        assertArrayEquals(payload, assembled!!.payload)
+    }
+
+    @Test
+    fun malformedDatagramsAreRejected() {
+        assertNull(UdpVideoProtocol.parse(byteArrayOf(1, 2, 3)))
+        val valid = UdpVideoProtocol.fragment(1, 1L, 0, byteArrayOf(9))[0]
+        valid[0] = 0
+        assertNull(UdpVideoProtocol.parse(valid))
+    }
+
+    @Test
+    fun incompleteFramesExpireInsteadOfBlockingLaterFrames() {
+        val packets = UdpVideoProtocol.fragment(7, 100L, 0, ByteArray(3000) { 4 })
+        val first = UdpVideoProtocol.parse(packets.first())!!
+        val assembler = UdpVideoFrameAssembler(maxFrameAgeMs = 10L)
+        assertNull(assembler.accept(first, nowNs = 1_000_000L))
+        assertEquals(1, assembler.pendingCount())
+        assertEquals(1, assembler.expire(nowNs = 20_000_000L))
+        assertEquals(0, assembler.pendingCount())
+    }
+
+    @Test
+    fun rejectsInconsistentFragmentsForSameFrame() {
+        val packets = UdpVideoProtocol.fragment(9, 200L, 0, ByteArray(3000) { 5 })
+        val assembler = UdpVideoFrameAssembler()
+        assertNull(assembler.accept(UdpVideoProtocol.parse(packets[0])!!))
+        val wrong = UdpVideoProtocol.parse(packets[1])!!.copy(ptsUs = 999L)
+        assertNull(assembler.accept(wrong))
+        assertEquals(0, assembler.pendingCount())
+    }
+}
