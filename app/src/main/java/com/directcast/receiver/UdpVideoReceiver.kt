@@ -44,6 +44,7 @@ class UdpVideoReceiver(
                         if (frame != null) {
                             val previous = lastDeliveredFrameId
                             if (previous == null || UdpVideoProtocol.isNewerFrameId(frame.frameId, previous)) {
+                                if (previous != null && frame.frameId - previous > 1) signalLossThrottled()
                                 lastDeliveredFrameId = frame.frameId
                                 onFrame(frame.ptsUs, frame.flags, frame.payload)
                             }
