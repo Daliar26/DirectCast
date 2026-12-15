@@ -20,7 +20,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
     companion object {
         private const val PORT = 5001
         private const val MAX_PACKET = 16 * 1024 * 1024
-        private const val VIDEO_PACKET = 1 // Legacy TCP video compatibility.
+        private const val VIDEO_PACKET = 1
         private const val TELEMETRY_PACKET = 2
         private const val STREAM_INFO_PACKET = 3
         private const val AUDIO_PACKET = 4
@@ -39,6 +39,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
     @Volatile private var codecConfig: ByteArray? = null
     @Volatile private var videoWidth = 1280
     @Volatile private var videoHeight = 720
+    @Volatile private var streamInfoReceived = false
     @Volatile private var audioThread: Thread? = null
     @Volatile private var udpReceiver: UdpVideoReceiver? = null
 
@@ -59,6 +60,9 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                 while (running.get()) {
                     val accepted = listening.accept()
                     client = accepted
+                    streamInfoReceived = false
+                    videoWidth = 1280
+                    videoHeight = 720
                     accepted.tcpNoDelay = true
                     controlOutput = accepted.getOutputStream()
                     onStatus("Подключён отправитель: ${accepted.inetAddress.hostAddress}")
@@ -77,6 +81,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                     try { udpReceiver?.close() } catch (_: Exception) { }
                     udpReceiver = null
                     releaseDecoder(clearConfig = true)
+                    streamInfoReceived = false
                     audioQueue.clear()
                     releaseAudio()
                     try { accepted.close() } catch (_: Exception) { }
@@ -115,7 +120,9 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                         val buffer = java.nio.ByteBuffer.wrap(payload)
                         videoWidth = buffer.int.coerceIn(320, 3840)
                         videoHeight = buffer.int.coerceIn(240, 3840)
+                        streamInfoReceived = true
                         onStatus("Поток ${videoWidth}×${videoHeight}. Получение видео…")
+                        tryStartDecoder()
                     }
                 }
                 else -> throw IllegalStateException("Неизвестный тип пакета: $type")
@@ -209,9 +216,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                     buffer.put(data)
                     codec.queueInputBuffer(index, 0, data.size, ptsUs, if (isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 }
-            } else if (isKeyFrame) {
-                requestKeyFrame()
-            }
+            } else if (isKeyFrame) requestKeyFrame()
             val info = MediaCodec.BufferInfo()
             var out = codec.dequeueOutputBuffer(info, 0)
             while (out >= 0) {
@@ -227,7 +232,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
 
     @Synchronized
     private fun tryStartDecoder() {
-        if (decoder != null) return
+        if (decoder != null || !streamInfoReceived) return
         val config = codecConfig ?: return
         val surface = outputSurface?.takeIf { it.isValid } ?: return
         try {
