@@ -23,6 +23,7 @@ class UdpVideoReceiver(
             val assembler = UdpVideoFrameAssembler()
             var lastLossSignalNs = 0L
             var lastDeliveredFrameId: Int? = null
+            var expectedSenderPort: Int? = null
             fun signalLossThrottled() {
                 val now = System.nanoTime()
                 if (now - lastLossSignalNs >= 300_000_000L) {
@@ -40,6 +41,8 @@ class UdpVideoReceiver(
                         listening.receive(packet)
                         if (packet.address != expectedSender) continue
                         val fragment = UdpVideoProtocol.parse(packet.data, packet.length) ?: continue
+                        if (expectedSenderPort == null) expectedSenderPort = packet.port
+                        if (packet.port != expectedSenderPort) continue
                         val frame = assembler.accept(fragment)
                         if (frame != null) {
                             val previous = lastDeliveredFrameId
