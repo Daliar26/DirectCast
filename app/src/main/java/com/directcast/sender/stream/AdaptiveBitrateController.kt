@@ -17,6 +17,7 @@ class AdaptiveBitrateController(
         private set
 
     private var lastAdjustTimeMs: Long = 0L
+    private var lastIncreaseTimeMs: Long = 0L
     private var lastMeasuredDrops: Long = 0L
 
     @Synchronized
@@ -34,17 +35,21 @@ class AdaptiveBitrateController(
         lastMeasuredDrops = totalDroppedFrames
 
         val previous = currentBitrateBps
+        val congested = writeDurationMs > targetWriteLatencyMs || deltaDrops > 0 || queueDepth >= 3
         val next = when {
             writeDurationMs > severeCongestionLatencyMs || deltaDrops >= 3 || queueDepth >= 3 ->
                 max(minBitrateBps, (previous * 0.75).toInt())
-            writeDurationMs > targetWriteLatencyMs || deltaDrops > 0 ->
+            congested ->
                 max(minBitrateBps, (previous * 0.88).toInt())
-            writeDurationMs < (targetWriteLatencyMs / 2) && deltaDrops == 0L && queueDepth == 0 ->
-                min(maxBitrateBps, previous + 250_000)
+            writeDurationMs < (targetWriteLatencyMs / 2) &&
+                nowMs - lastIncreaseTimeMs >= 1_000L ->
+                min(maxBitrateBps, previous + 100_000)
             else -> previous
         }
         if (next != previous) {
             currentBitrateBps = next
+            if (next < previous) lastIncreaseTimeMs = nowMs
+            else lastIncreaseTimeMs = nowMs
             applyBitrateToCodec(codec, next)
         }
     }
@@ -54,6 +59,7 @@ class AdaptiveBitrateController(
     fun onNetworkLoss(codec: MediaCodec?, nowMs: Long = System.currentTimeMillis()) {
         if (nowMs - lastAdjustTimeMs < 350L) return
         lastAdjustTimeMs = nowMs
+        lastIncreaseTimeMs = nowMs
         val next = max(minBitrateBps, (currentBitrateBps * 0.75).toInt())
         if (next != currentBitrateBps) {
             currentBitrateBps = next
