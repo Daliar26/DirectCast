@@ -19,6 +19,7 @@ object UdpVideoProtocol {
     fun forEachFragment(frameId: Int, ptsUs: Long, flags: Int, payload: ByteArray, send: (ByteArray) -> Unit): Int {
         require(payload.isNotEmpty()) { "Empty video frame" }
         require(payload.size <= MAX_FRAME_BYTES) { "Video frame is too large" }
+        require((flags and 0xfc) == 0) { "Unknown video flags" }
         val count = (payload.size + MAX_FRAGMENT_BYTES - 1) / MAX_FRAGMENT_BYTES
         var totalBytes = 0
         for (index in 0 until count) {
@@ -50,7 +51,7 @@ object UdpVideoProtocol {
             val flags = input.get().toInt() and 0xff
             val index = input.short.toInt() and 0xffff
             val count = input.short.toInt() and 0xffff
-            if (count !in 1..MAX_FRAGMENTS || index !in 0 until count || flags and 0xfc != 0) return null
+            if (count !in 1..MAX_FRAGMENTS || index !in 0 until count || (flags and 0xfc) != 0) return null
             val payload = ByteArray(input.remaining())
             input.get(payload)
             VideoFragment(frameId, ptsUs, flags, index, count, payload)
