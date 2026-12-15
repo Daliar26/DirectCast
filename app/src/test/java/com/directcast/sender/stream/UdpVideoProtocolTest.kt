@@ -25,6 +25,7 @@ class UdpVideoProtocolTest {
         assertEquals(123456L, assembled!!.ptsUs)
         assertEquals(1, assembled!!.flags)
         assertArrayEquals(payload, assembled!!.payload)
+        assertEquals(0, assembler.pendingByteCount())
     }
 
     @Test
@@ -44,6 +45,7 @@ class UdpVideoProtocolTest {
         assertEquals(1, assembler.pendingCount())
         assertEquals(1, assembler.expire(nowNs = 20_000_000L))
         assertEquals(0, assembler.pendingCount())
+        assertEquals(0, assembler.pendingByteCount())
     }
 
     @Test
@@ -54,5 +56,15 @@ class UdpVideoProtocolTest {
         val wrong = UdpVideoProtocol.parse(packets[1])!!.copy(ptsUs = 999L)
         assertNull(assembler.accept(wrong))
         assertEquals(0, assembler.pendingCount())
+        assertEquals(0, assembler.pendingByteCount())
+    }
+
+    @Test
+    fun aggregatePendingMemoryIsBounded() {
+        val packets = UdpVideoProtocol.fragment(11, 300L, 0, ByteArray(3000) { 7 })
+        val assembler = UdpVideoFrameAssembler(maxPendingBytes = 1000)
+        assertNull(assembler.accept(UdpVideoProtocol.parse(packets[0])!!))
+        assertEquals(0, assembler.pendingCount())
+        assertEquals(0, assembler.pendingByteCount())
     }
 }
