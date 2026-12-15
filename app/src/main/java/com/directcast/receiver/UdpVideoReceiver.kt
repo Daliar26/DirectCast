@@ -43,15 +43,16 @@ class UdpVideoReceiver(
                         val fragment = UdpVideoProtocol.parse(packet.data, packet.length) ?: continue
                         if (expectedSenderPort == null) expectedSenderPort = packet.port
                         if (packet.port != expectedSenderPort) continue
+                        val previous = lastDeliveredFrameId
+                        // Ignore remaining fragments/parity for frames already delivered or superseded.
+                        if (previous != null && !UdpVideoProtocol.isNewerFrameId(fragment.frameId, previous)) continue
                         val frame = assembler.accept(fragment)
                         if (frame != null) {
-                            val previous = lastDeliveredFrameId
                             if (previous == null || UdpVideoProtocol.isNewerFrameId(frame.frameId, previous)) {
                                 if (previous != null && frame.frameId - previous > 1) signalLossThrottled()
                                 lastDeliveredFrameId = frame.frameId
                                 onFrame(frame.ptsUs, frame.flags, frame.payload)
                             }
-                            // Completed frames older than the current decoder timeline are discarded.
                         }
                     } catch (_: SocketTimeoutException) {
                         // Polling also expires incomplete frames so loss never stalls the stream.
