@@ -20,6 +20,7 @@ import android.content.pm.PackageManager
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.io.DataInputStream
+import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 class ScreenCastService : Service() {
@@ -38,6 +39,7 @@ class ScreenCastService : Service() {
     private var socket: Socket? = null
     private var controlThread: Thread? = null
     private val startRequested = AtomicBoolean(false)
+    private val destroyed = AtomicBoolean(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -63,16 +65,20 @@ class ScreenCastService : Service() {
         try {
             val host = intent.getStringExtra(EXTRA_HOST)?.trim().orEmpty()
             require(host.isNotBlank()) { "Не указан IP приёмника" }
-            socket = Socket().apply {
+            val activeSocket = Socket().apply {
                 tcpNoDelay = true
                 keepAlive = true
                 connect(InetSocketAddress(host, 5001), 6000)
             }
+            socket = activeSocket
+            check(!destroyed.get()) { "Служба остановлена" }
+            val streamOutput: OutputStream = activeSocket.getOutputStream()
+
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
             (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
             val qualityMode = intent.getIntExtra(EXTRA_QUALITY_MODE, 1).coerceIn(0, 2)
-            val maxLongEdge = when (qualityMode) { 0 -> 1280; else -> 1920 }
+            val maxLongEdge = if (qualityMode == 0) 1280 else 1920
             val fps = if (qualityMode == 2) 60 else 30
             val sourceWidth = metrics.widthPixels.coerceAtLeast(640)
             val sourceHeight = metrics.heightPixels.coerceAtLeast(360)
@@ -88,17 +94,21 @@ class ScreenCastService : Service() {
             val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = manager.getMediaProjection(intent.getIntExtra(EXTRA_RESULT_CODE, 0), resultData)
             val activeProjection = projection ?: error("Не удалось получить MediaProjection")
+            check(!destroyed.get()) { "Служба остановлена" }
             activeProjection.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() { stopSelf() }
             }, android.os.Handler(mainLooper))
+
             val initialBitrate = when (qualityMode) { 0 -> 2_500_000; 2 -> 6_000_000; else -> 4_000_000 }
-            val stream = TcpCastSender(socket!!.getOutputStream(), width, height, fps, initialBitrate)
+            val stream = TcpCastSender(streamOutput, width, height, fps, initialBitrate)
             sender = stream
             val inputSurface = stream.start()
+            check(!destroyed.get()) { "Служба остановлена" }
+
             controlThread = Thread({
                 try {
-                    val input = DataInputStream(socket!!.getInputStream())
-                    while (!Thread.currentThread().isInterrupted && !socket!!.isClosed) {
+                    val input = DataInputStream(activeSocket.getInputStream())
+                    while (!Thread.currentThread().isInterrupted && !activeSocket.isClosed) {
                         val type = input.readUnsignedByte()
                         val length = input.readInt()
                         if (length < 0 || length > 1024) break
@@ -107,15 +117,18 @@ class ScreenCastService : Service() {
                     }
                 } catch (_: Exception) { }
             }, "DirectCast-Control").apply { start() }
-            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 try {
-                    audioSender = AudioPlaybackSender(activeProjection, socket!!.getOutputStream()).also { it.start() }
+                    audioSender = AudioPlaybackSender(activeProjection, streamOutput).also { it.start() }
                 } catch (audioError: Exception) {
                     android.os.Handler(mainLooper).post {
                         android.widget.Toast.makeText(this, "Звук недоступен: ${audioError.message}", android.widget.Toast.LENGTH_LONG).show()
                     }
                 }
             }
+
             display = activeProjection.createVirtualDisplay(
                 "DirectCast-Capture", stream.outputWidth, stream.outputHeight, metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, inputSurface, null, null
@@ -124,14 +137,17 @@ class ScreenCastService : Service() {
                 android.widget.Toast.makeText(this, "DirectCast: трансляция запущена", android.widget.Toast.LENGTH_SHORT).show()
             }
         } catch (e: Exception) {
-            android.os.Handler(mainLooper).post {
-                android.widget.Toast.makeText(this, "DirectCast: " + (e.message ?: "ошибка подключения"), android.widget.Toast.LENGTH_LONG).show()
+            if (!destroyed.get()) {
+                android.os.Handler(mainLooper).post {
+                    android.widget.Toast.makeText(this, "DirectCast: " + (e.message ?: "ошибка подключения"), android.widget.Toast.LENGTH_LONG).show()
+                }
+                stopSelf()
             }
-            stopSelf()
         }
     }
 
     override fun onDestroy() {
+        destroyed.set(true)
         try { display?.release() } catch (_: Exception) { }
         display = null
         try { controlThread?.interrupt() } catch (_: Exception) { }
