@@ -17,6 +17,23 @@ object NetworkUtils {
             .trim('.')
     }
 
+    /** Accept only RFC1918 or link-local IPv4 addresses; never resolve hostnames/public IPs. */
+    fun isPrivateIpv4(raw: String): Boolean {
+        val parts = raw.split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        val a = octets[0]
+        val b = octets[1]
+        return when {
+            a == 10 -> true
+            a == 172 && b in 16..31 -> true
+            a == 192 && b == 168 -> true
+            a == 169 && b == 254 -> true
+            else -> false
+        }
+    }
+
     fun discoverReceiverIp(timeoutMs: Int = 1200): String? {
         return try {
             DatagramSocket().use { socket ->
@@ -30,7 +47,9 @@ object NetworkUtils {
                 val response = DatagramPacket(buf, buf.size)
                 socket.receive(response)
                 val reply = String(response.data, response.offset, response.length, Charsets.UTF_8)
-                if (reply != "DIRECTCAST_RECEIVER_V1" || response.port != DISCOVERY_PORT) null else response.address?.hostAddress
+                val address = response.address?.hostAddress
+                if (reply != "DIRECTCAST_RECEIVER_V1" || response.port != DISCOVERY_PORT ||
+                    address == null || !isPrivateIpv4(address)) null else address
             }
         } catch (_: SocketTimeoutException) {
             null
