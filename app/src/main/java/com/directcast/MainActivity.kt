@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.net.wifi.WifiManager
+import android.net.nsd.NsdManager
 import android.content.pm.PackageManager
 import android.view.Gravity
 import android.view.SurfaceHolder
@@ -37,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var receiver: TcpCastReceiver? = null
     private var fileReceiver: FileTransferReceiver? = null
     @Volatile private var discoverySocket: DatagramSocket? = null
+    @Volatile private var nsdRegistration: NsdManager.RegistrationListener? = null
     @Volatile private var destroying = false
     @Volatile private var searchingReceiver = false
     private val projectionRequest = 4107
@@ -128,6 +130,8 @@ class MainActivity : AppCompatActivity() {
                 receiver = null
                 fileReceiver?.stop()
                 fileReceiver = null
+                NsdDiscovery.stopAdvertising(applicationContext, nsdRegistration)
+                nsdRegistration = null
                 status.text = "Остановлено."
             }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -190,7 +194,12 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message }
             }).also { it.start() }
         }
-        status.text = "Приёмник запущен. Ожидаю передатчик и файлы…"
+        nsdRegistration = NsdDiscovery.advertise(applicationContext, 5001)
+        status.text = if (nsdRegistration != null) {
+            "Приёмник запущен и объявлен в сети через mDNS. Ожидаю подключения…"
+        } else {
+            "Приёмник запущен. mDNS-регистрация не удалась; доступен резервный поиск."
+        }
         Toast.makeText(this, "DirectCast: приёмник запущен", Toast.LENGTH_SHORT).show()
     }
 
@@ -338,6 +347,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         destroying = true
         discoverySocket?.close()
+        NsdDiscovery.stopAdvertising(applicationContext, nsdRegistration)
+        nsdRegistration = null
         receiver?.stop()
         fileReceiver?.stop()
         io.shutdownNow()
