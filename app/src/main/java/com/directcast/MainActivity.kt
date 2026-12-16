@@ -21,6 +21,7 @@ import android.widget.ScrollView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.directcast.net.NetworkUtils
+import com.directcast.net.NsdDiscovery
 import com.directcast.receiver.TcpCastReceiver
 import com.directcast.transfer.FileTransferReceiver
 import com.directcast.transfer.FileTransferClient
