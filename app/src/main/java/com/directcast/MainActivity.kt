@@ -20,6 +20,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.directcast.net.NetworkUtils
 import com.directcast.receiver.TcpCastReceiver
+import com.directcast.transfer.FileTransferClient
+import com.directcast.transfer.FileTransferReceiver
+import androidx.core.content.FileProvider
+import android.content.ActivityNotFoundException
+import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -30,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ipInput: EditText
     private val io = Executors.newCachedThreadPool()
     @Volatile private var receiver: TcpCastReceiver? = null
+    @Volatile private var fileReceiver: FileTransferReceiver? = null
     @Volatile private var discoverySocket: DatagramSocket? = null
     private var viewerDialog: Dialog? = null
     private var textureView: TextureView? = null
@@ -37,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var videoWidth = 1280
     @Volatile private var videoHeight = 720
     private val projectionRequest = 4107
+    private val fileRequest = 4108
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,8 +106,18 @@ class MainActivity : AppCompatActivity() {
             }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
-            text = "Принимать трансляцию"
+            text = "Принимать трансляцию и файлы"
             setOnClickListener { startReceiver() }
+        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.addView(Button(this).apply {
+            text = "Передать видеофайл"
+            setOnClickListener {
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "video/*"
+                }
+                startActivityForResult(picker, fileRequest)
+            }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
             text = "Остановить"
@@ -138,7 +155,12 @@ class MainActivity : AppCompatActivity() {
         }
         receiver = newReceiver
         newReceiver.start()
-        status.text = "Приёмник запущен. Ожидание подключения на порту 5001…"
+        fileReceiver = FileTransferReceiver(
+            this,
+            { message -> runOnUiThread { if (!isFinishing) status.text = message } },
+            { file -> runOnUiThread { if (!isFinishing) openReceivedVideo(file) } }
+        ).also { it.start() }
+        status.text = "Приёмник запущен. Ожидание трансляции и файлов…"
     }
 
     private fun showFullscreenViewer() {
@@ -228,8 +250,26 @@ class MainActivity : AppCompatActivity() {
         stopService(Intent(this, ScreenCastService::class.java))
         receiver?.stop()
         receiver = null
+        fileReceiver?.stop()
+        fileReceiver = null
         hideFullscreenViewer()
         status.text = "Остановлено."
+    }
+
+    private fun openReceivedVideo(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val player = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "video/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(player, "Открыть полученное видео"))
+            status.text = "Файл получен: ${file.name}"
+        } catch (_: ActivityNotFoundException) {
+            status.text = "Файл сохранён: ${file.absolutePath}. На приёмнике нет видеоплеера."
+        } catch (e: Exception) {
+            status.text = "Файл сохранён, но не удалось открыть: ${e.message}"
+        }
     }
 
     private fun startDiscoveryResponder() {
@@ -257,6 +297,31 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Android API; retained for broad device compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == fileRequest) {
+            val uri = data?.data
+            if (resultCode == Activity.RESULT_OK && uri != null) {
+                val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
+                if (ip.isBlank()) {
+                    status.text = "Сначала укажите IP приёмника или найдите его в сети."
+                    return
+                }
+                status.text = "Подготовка видеофайла…"
+                io.execute {
+                    try {
+                        FileTransferClient.send(applicationContext, uri, ip) { message ->
+                            runOnUiThread { if (!isFinishing) status.text = message }
+                        }
+                        runOnUiThread { if (!isFinishing) status.text = "Передача файла завершена." }
+                    } catch (e: Exception) {
+                        runOnUiThread { if (!isFinishing) status.text = "Ошибка передачи файла: ${e.message}" }
+                    }
+                }
+            } else {
+                status.text = "Выбор файла отменён."
+            }
+            return
+        }
+
         if (requestCode == projectionRequest) {
             if (resultCode == Activity.RESULT_OK && data != null) {
                 val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
@@ -281,6 +346,8 @@ class MainActivity : AppCompatActivity() {
         discoverySocket?.close()
         receiver?.stop()
         receiver = null
+        fileReceiver?.stop()
+        fileReceiver = null
         hideFullscreenViewer()
         io.shutdownNow()
         super.onDestroy()
