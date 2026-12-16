@@ -174,6 +174,28 @@ class TcpCastSender(
         return byteArrayOf(0, 0, 0, 1) + data
     }
 
+    fun sendAudioFrame(pcmData: ByteArray, presentationTimeUs: Long) {
+        if (!running.get() || pcmData.isEmpty()) return
+        val payload = java.nio.ByteBuffer.allocate(8 + pcmData.size)
+            .putLong(presentationTimeUs)
+            .put(pcmData)
+            .array()
+        val packet = java.nio.ByteBuffer.allocate(5 + payload.size)
+            .put(4.toByte())
+            .putInt(payload.size)
+            .put(payload)
+            .array()
+        try {
+            synchronized(outputStream) {
+                outputStream.write(packet)
+                outputStream.flush()
+            }
+            sentBytes.addAndGet(packet.size.toLong())
+        } catch (_: Exception) {
+            running.set(false)
+        }
+    }
+
     private fun sendLoop() {
         while (running.get()) {
             val pkt = frameQueue.poll(50L) ?: continue
