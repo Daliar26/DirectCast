@@ -247,16 +247,16 @@ class MainActivity : AppCompatActivity() {
                 while (!destroying) {
                     var socket: DatagramSocket? = null
                     try {
-                        socket = DatagramSocket(NetworkUtils.DISCOVERY_PORT, InetAddress.getByName("0.0.0.0")).apply {
+                        socket = DatagramSocket(null).apply {
+                            reuseAddress = true
                             broadcast = true
                         }
                         val connectivity = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
                         val wifiNetwork = connectivity.allNetworks.firstOrNull { network ->
                             connectivity.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
                         }
-                        if (wifiNetwork != null) {
-                            try { wifiNetwork.bindSocket(socket) } catch (_: Exception) { }
-                        }
+                        if (wifiNetwork != null) wifiNetwork.bindSocket(socket)
+                        socket.bind(java.net.InetSocketAddress("0.0.0.0", NetworkUtils.DISCOVERY_PORT))
                         discoverySocket = socket
                         val buffer = ByteArray(128)
                         while (!destroying && !socket.isClosed) {
