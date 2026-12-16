@@ -1,19 +1,23 @@
 package com.directcast
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.Intent
+import android.graphics.Matrix
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.view.Gravity
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import com.directcast.net.NetworkUtils
 import com.directcast.receiver.TcpCastReceiver
 import java.net.DatagramPacket
@@ -24,15 +28,19 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var ipInput: EditText
-    private lateinit var surfaceView: SurfaceView
     private val io = Executors.newCachedThreadPool()
-    private var receiver: TcpCastReceiver? = null
-    private var discoverySocket: DatagramSocket? = null
+    @Volatile private var receiver: TcpCastReceiver? = null
+    @Volatile private var discoverySocket: DatagramSocket? = null
+    private var viewerDialog: Dialog? = null
+    private var textureView: TextureView? = null
+    private var decoderSurface: android.view.Surface? = null
+    @Volatile private var videoWidth = 1280
+    @Volatile private var videoHeight = 720
     private val projectionRequest = 4107
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
         startDiscoveryResponder()
     }
@@ -49,14 +57,15 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(TextView(this).apply {
-            text = "Передача экрана между телефонами по локальной сети"
+            text = "Передача экрана по локальной Wi-Fi сети"
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, 8, 0, 18)
         })
         ipInput = EditText(this).apply {
-            hint = "IP телефона-приёмника (192.168.1.20)"
+            hint = "IP телефона-приёмника (например, 192.168.1.20)"
             setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
         }
         root.addView(ipInput, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
@@ -64,10 +73,12 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 status.text = "Поиск устройства…"
                 io.execute {
-                    val found = NetworkUtils.discoverReceiverIp(1800)
+                    val found = NetworkUtils.discoverReceiverIp(3500)
                     runOnUiThread {
                         if (found != null) ipInput.setText(found)
-                        status.text = if (found == null) "Не найдено. Запустите приём на втором телефоне или введите IP вручную." else "Найден приёмник: $found"
+                        status.text = if (found == null) {
+                            "Приёмник не найден. Проверьте одну Wi-Fi сеть и запущенный режим приёма."
+                        } else "Найден приёмник: $found"
                     }
                 }
             }
@@ -77,12 +88,14 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
                 try {
-                    require(ip.isNotBlank())
-                    InetAddress.getByName(ip)
+                    require(ip.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$"))) { "IP" }
+                    require(ip.split(".").all { it.toInt() in 0..255 }) { "IP" }
                     val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                     startActivityForResult(manager.createScreenCaptureIntent(), projectionRequest)
                     status.text = "Ожидание разрешения на захват экрана…"
-                } catch (_: Exception) { status.text = "Укажите корректный IP приёмника." }
+                } catch (_: Exception) {
+                    status.text = "Введите корректный IPv4-адрес приёмника."
+                }
             }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
@@ -91,36 +104,132 @@ class MainActivity : AppCompatActivity() {
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
             text = "Остановить"
-            setOnClickListener {
-                stopService(Intent(this@MainActivity, ScreenCastService::class.java))
-                receiver?.stop()
-                receiver = null
-                status.text = "Остановлено."
-            }
+            setOnClickListener { stopAll() }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         status = TextView(this).apply {
-            text = "Готово. Оба телефона должны быть в одной Wi-Fi сети."
+            text = "Готово. Для подключения оба устройства должны быть в одной локальной Wi-Fi сети."
             textSize = 14f
             setPadding(0, 14, 0, 12)
         }
         root.addView(status, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        surfaceView = SurfaceView(this)
-        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) { receiver?.setSurface(holder.surface) }
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { receiver?.setSurface(holder.surface) }
-            override fun surfaceDestroyed(holder: SurfaceHolder) { receiver?.setSurface(null) }
-        })
-        root.addView(surfaceView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 320))
-        setContentView(root)
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 
     private fun startReceiver() {
-        if (receiver != null) return
-        receiver = TcpCastReceiver { message -> runOnUiThread { status.text = message } }.also {
-            if (surfaceView.holder.surface?.isValid == true) it.setSurface(surfaceView.holder.surface)
-            it.start()
+        if (receiver != null) {
+            status.text = "Приёмник уже запущен."
+            return
         }
+        val newReceiver = TcpCastReceiver { message ->
+            runOnUiThread {
+                status.text = message
+                when {
+                    message.startsWith("Подключён отправитель:") -> showFullscreenViewer()
+                    message.startsWith("Поток ") -> {
+                        Regex("(\\d+)×(\\d+)").find(message)?.let {
+                            videoWidth = it.groupValues[1].toIntOrNull() ?: videoWidth
+                            videoHeight = it.groupValues[2].toIntOrNull() ?: videoHeight
+                            applyCenterCrop()
+                        }
+                    }
+                    message.startsWith("Соединение завершено") -> hideFullscreenViewer()
+                }
+            }
+        }
+        receiver = newReceiver
+        newReceiver.start()
         status.text = "Приёмник запущен. Ожидание подключения на порту 5001…"
+    }
+
+    private fun showFullscreenViewer() {
+        if (isFinishing || viewerDialog?.isShowing == true) return
+        val texture = TextureView(this)
+        textureView = texture
+        texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surfaceTexture: android.graphics.SurfaceTexture, width: Int, height: Int) {
+                decoderSurface?.release()
+                decoderSurface = android.view.Surface(surfaceTexture)
+                receiver?.setSurface(decoderSurface)
+                applyCenterCrop()
+            }
+            override fun onSurfaceTextureSizeChanged(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
+                applyCenterCrop()
+            }
+            override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean {
+                receiver?.setSurface(null)
+                decoderSurface?.release()
+                decoderSurface = null
+                return true
+            }
+            override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) = Unit
+        }
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        dialog.setContentView(texture)
+        dialog.setOnDismissListener {
+            receiver?.setSurface(null)
+            decoderSurface?.release()
+            decoderSurface = null
+            textureView = null
+            viewerDialog = null
+        }
+        viewerDialog = dialog
+        dialog.show()
+        dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyImmersiveMode(dialog.window?.decorView)
+    }
+
+    private fun applyImmersiveMode(view: View?) {
+        if (view == null) return
+        view.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            )
+        view.setOnSystemUiVisibilityChangeListener { visibility ->
+            if (visibility and View.SYSTEM_UI_FLAG_FULLSCREEN == 0) {
+                view.postDelayed({ applyImmersiveMode(view) }, 250)
+            }
+        }
+    }
+
+    private fun applyCenterCrop() {
+        val view = textureView ?: return
+        val viewWidth = view.width.toFloat()
+        val viewHeight = view.height.toFloat()
+        if (viewWidth <= 0f || viewHeight <= 0f || videoWidth <= 0 || videoHeight <= 0) return
+
+        // TextureView initially maps the decoder buffer to the view bounds.
+        // Compensate for that mapping, then crop uniformly without distorting the picture.
+        val videoRatio = videoWidth.toFloat() / videoHeight.toFloat()
+        val viewRatio = viewWidth / viewHeight
+        val matrix = Matrix()
+        val scaleX: Float
+        val scaleY: Float
+        if (viewRatio > videoRatio) {
+            scaleX = 1f
+            scaleY = viewRatio / videoRatio
+        } else {
+            scaleX = videoRatio / viewRatio
+            scaleY = 1f
+        }
+        matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
+        view.setTransform(matrix)
+    }
+
+    private fun hideFullscreenViewer() {
+        if (viewerDialog?.isShowing == true) viewerDialog?.dismiss()
+    }
+
+    private fun stopAll() {
+        stopService(Intent(this, ScreenCastService::class.java))
+        receiver?.stop()
+        receiver = null
+        hideFullscreenViewer()
+        status.text = "Остановлено."
     }
 
     private fun startDiscoveryResponder() {
@@ -139,7 +248,9 @@ class MainActivity : AppCompatActivity() {
                         socket.send(DatagramPacket(response, response.size, packet.address, packet.port))
                     }
                 }
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                // Socket closure is expected when the activity is destroyed.
+            }
         }
     }
 
@@ -154,15 +265,23 @@ class MainActivity : AppCompatActivity() {
                     putExtra(ScreenCastService.EXTRA_RESULT_DATA, data)
                     putExtra(ScreenCastService.EXTRA_HOST, ip)
                 }
-                androidx.core.content.ContextCompat.startForegroundService(this, intent)
-                status.text = "Запуск трансляции на $ip…"
-            } else status.text = "Разрешение на захват экрана не предоставлено."
+                try {
+                    ContextCompat.startForegroundService(this, intent)
+                    status.text = "Подключение к $ip…"
+                } catch (e: Exception) {
+                    status.text = "Не удалось запустить трансляцию: ${e.message}"
+                }
+            } else {
+                status.text = "Разрешение на захват экрана не предоставлено."
+            }
         }
     }
 
     override fun onDestroy() {
         discoverySocket?.close()
         receiver?.stop()
+        receiver = null
+        hideFullscreenViewer()
         io.shutdownNow()
         super.onDestroy()
     }
