@@ -17,7 +17,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-class TcpCastReceiver(private val onStatus: (String) -> Unit) {
+class TcpCastReceiver(\n    private val onStatus: (String) -> Unit,\n    private val onVideoSize: (Int, Int) -> Unit = { _, _ -> }\n) {
     companion object {
         private const val PORT = 5001
         private const val MAX_PACKET = 16 * 1024 * 1024
@@ -128,6 +128,7 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                         videoWidth = buffer.int.coerceIn(320, 3840)
                         videoHeight = buffer.int.coerceIn(240, 3840)
                         streamInfoReceived = true
+                        onVideoSize(videoWidth, videoHeight)
                         onStatus("Поток ${videoWidth}×${videoHeight}. Получение видео…")
                         tryStartDecoder()
                     }
