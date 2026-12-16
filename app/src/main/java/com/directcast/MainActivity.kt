@@ -256,7 +256,7 @@ class MainActivity : AppCompatActivity() {
                         val wifiNetwork = connectivity.allNetworks.firstOrNull { network ->
                             connectivity.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
                         }
-                        if (wifiNetwork != null) wifiNetwork.bindSocket(socket)
+                        if (wifiNetwork != null) try { wifiNetwork.bindSocket(socket) } catch (_: Exception) { /* retain default-route fallback */ }
                         socket.bind(java.net.InetSocketAddress("0.0.0.0", NetworkUtils.DISCOVERY_PORT))
                         discoverySocket = socket
                         val buffer = ByteArray(128)
