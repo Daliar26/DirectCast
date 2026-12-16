@@ -2,7 +2,7 @@ name: Build & Publish DirectCast APK
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "development/low-latency-multimedia"]
   pull_request:
     branches: ["main"]
   workflow_dispatch:
