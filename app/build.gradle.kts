@@ -18,8 +18,10 @@ android {
         applicationId = "com.directcast"
         minSdk = 29
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4.0"
+        // CI supplies the monotonically increasing GitHub Actions run number.
+        // Local builds remain installable over the first published version.
+        versionCode = providers.gradleProperty("VERSION_CODE").orElse("5").get().toInt()
+        versionName = "0.5.0"
     }
 
     signingConfigs {
@@ -38,15 +40,12 @@ android {
         release {
             isMinifyEnabled = false
             val relConfig = signingConfigs.getByName("release")
-            if (relConfig.storeFile != null) {
-                signingConfig = relConfig
-            }
+            require(relConfig.storeFile != null) { "Release signing keystore is required." }
+            signingConfig = relConfig
         }
         debug {
             val relConfig = signingConfigs.getByName("release")
-            if (relConfig.storeFile != null) {
-                signingConfig = relConfig
-            }
+            if (relConfig.storeFile != null) signingConfig = relConfig
         }
     }
 
