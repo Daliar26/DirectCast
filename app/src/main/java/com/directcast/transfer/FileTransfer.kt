@@ -73,7 +73,7 @@ class FileTransferReceiver(
         require(expectedSize == -1L || expectedSize in 0..MAX_FILE_BYTES) { "Недопустимый размер файла" }
 
         val directory = File(
-            appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: appContext.filesDir,
+            appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: File(appContext.filesDir, "Movies"),
             "DirectCast"
         )
         require(directory.exists() || directory.mkdirs()) { "Не удалось создать папку для видео" }
@@ -123,6 +123,7 @@ class FileTransferReceiver(
         val cleaned = value.substringAfterLast('/').substringAfterLast('\\')
             .replace(Regex("[^A-Za-z0-9А-Яа-яЁё._ -]"), "_")
             .trim()
+            .trim('.')
             .take(180)
         return cleaned.ifBlank { "video.mp4" }
     }
