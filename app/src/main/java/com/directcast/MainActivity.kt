@@ -10,8 +10,11 @@ import android.net.nsd.NsdManager
 import android.content.pm.PackageManager
 import android.view.Gravity
 import android.view.WindowManager
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.graphics.SurfaceTexture
+import android.view.TextureView
+import android.view.Surface
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -36,7 +39,10 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var ipInput: EditText
-    private var videoSurface: SurfaceView? = null
+    private var videoTexture: TextureView? = null
+    private var videoOutputSurface: Surface? = null
+    @Volatile private var incomingVideoWidth = 1280
+    @Volatile private var incomingVideoHeight = 720
     private var videoDialog: Dialog? = null
     private lateinit var qualitySpinner: Spinner
     private val io = Executors.newCachedThreadPool()
@@ -164,20 +170,27 @@ class MainActivity : AppCompatActivity() {
         val frame = FrameLayout(this).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
         }
-        val surface = SurfaceView(this)
-        videoSurface = surface
-        surface.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                if (holder.surface.isValid) receiver?.setSurface(holder.surface)
+        val texture = TextureView(this)
+        videoTexture = texture
+        texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+                videoOutputSurface?.release()
+                videoOutputSurface = Surface(surfaceTexture)
+                receiver?.setSurface(videoOutputSurface)
+                applyCenterCropTransform()
             }
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                if (holder.surface.isValid) receiver?.setSurface(holder.surface)
+            override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+                applyCenterCropTransform()
             }
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
+            override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
                 receiver?.setSurface(null)
+                videoOutputSurface?.release()
+                videoOutputSurface = null
+                return true
             }
-        })
-        frame.addView(surface, FrameLayout.LayoutParams(
+            override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+        }
+        frame.addView(texture, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
@@ -201,7 +214,9 @@ class MainActivity : AppCompatActivity() {
         dialog.setCancelable(true)
         dialog.setOnDismissListener {
             receiver?.setSurface(null)
-            videoSurface = null
+            videoOutputSurface?.release()
+            videoOutputSurface = null
+            videoTexture = null
             if (videoDialog === dialog) videoDialog = null
         }
         dialog.window?.apply {
@@ -225,7 +240,34 @@ class MainActivity : AppCompatActivity() {
         val dialog = videoDialog
         videoDialog = null
         if (dialog?.isShowing == true) dialog.dismiss()
-        videoSurface = null
+        videoSurfaceCleanup()
+    }
+
+    private fun videoSurfaceCleanup() {
+        receiver?.setSurface(null)
+        videoOutputSurface?.release()
+        videoOutputSurface = null
+        videoTexture = null
+    }
+
+    private fun applyCenterCropTransform() {
+        val view = videoTexture ?: return
+        val vw = view.width.toFloat()
+        val vh = view.height.toFloat()
+        val sw = incomingVideoWidth.toFloat()
+        val sh = incomingVideoHeight.toFloat()
+        if (vw <= 0f || vh <= 0f || sw <= 0f || sh <= 0f) return
+
+        // Scale uniformly until the entire screen is covered, then crop the excess.
+        val scale = maxOf(vw / sw, vh / sh)
+        val scaledWidth = sw * scale
+        val scaledHeight = sh * scale
+        val dx = (vw - scaledWidth) / 2f
+        val dy = (vh - scaledHeight) / 2f
+        val source = RectF(0f, 0f, sw, sh)
+        val destination = RectF(dx, dy, dx + scaledWidth, dy + scaledHeight)
+        val matrix = Matrix().apply { setRectToRect(source, destination, Matrix.ScaleToFit.FILL) }
+        view.setTransform(matrix)
     }
 
     private fun openFilePickerFor(ip: String) {
@@ -259,18 +301,25 @@ class MainActivity : AppCompatActivity() {
             status.text = "Приёмник уже запущен."
             return
         }
-        receiver = TcpCastReceiver { message ->
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    status.text = message
-                    when {
-                        message.startsWith("Подключён отправитель:") -> showFullscreenVideo()
-                        message.startsWith("Соединение завершено") -> dismissFullscreenVideo()
-                        message.startsWith("Ошибка приёмника:") -> dismissFullscreenVideo()
+        receiver = TcpCastReceiver(
+            onStatus = { message ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        status.text = message
+                        when {
+                            message.startsWith("Подключён отправитель:") -> showFullscreenVideo()
+                            message.startsWith("Соединение завершено") -> dismissFullscreenVideo()
+                            message.startsWith("Ошибка приёмника:") -> dismissFullscreenVideo()
+                        }
                     }
                 }
+            },
+            onVideoSize = { width, height ->
+                incomingVideoWidth = width
+                incomingVideoHeight = height
+                runOnUiThread { applyCenterCropTransform() }
             }
-        }.also { it.start() }
+        ).also { it.start() }
         if (fileReceiver == null) {
             fileReceiver = FileTransferReceiver(this, onStatus = { message ->
                 runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message }
