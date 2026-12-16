@@ -34,48 +34,53 @@ jobs:
           echo "/opt/gradle-8.9/bin" >> "$GITHUB_PATH"
           /opt/gradle-8.9/bin/gradle --version
 
-      - name: Decode release keystore if configured
-        if: env.DIRECTCAST_KEYSTORE_B64 != ''
+      - name: Decode and validate persistent release signing key
         env:
           DIRECTCAST_KEYSTORE_B64: ${{ secrets.DIRECTCAST_KEYSTORE_B64 }}
-        run: |
-          mkdir -p app
-          printf '%s' "$DIRECTCAST_KEYSTORE_B64" | base64 --decode > app/release.keystore
-
-      - name: Build APK
-        env:
-          DIRECTCAST_KEYSTORE_PATH: ${{ secrets.DIRECTCAST_KEYSTORE_B64 != '' && 'release.keystore' || '' }}
           DIRECTCAST_KEYSTORE_PASS: ${{ secrets.DIRECTCAST_KEYSTORE_PASS }}
           DIRECTCAST_KEY_ALIAS: ${{ secrets.DIRECTCAST_KEY_ALIAS }}
           DIRECTCAST_KEY_PASS: ${{ secrets.DIRECTCAST_KEY_PASS }}
         run: |
-          if [ -n "$DIRECTCAST_KEYSTORE_PATH" ]; then
-            gradle --no-daemon assembleRelease --stacktrace
-          else
-            gradle --no-daemon assembleDebug --stacktrace
-          fi
+          test -n "$DIRECTCAST_KEYSTORE_B64" || (echo "Missing DIRECTCAST_KEYSTORE_B64 secret" && exit 1)
+          test -n "$DIRECTCAST_KEYSTORE_PASS" || (echo "Missing DIRECTCAST_KEYSTORE_PASS secret" && exit 1)
+          test -n "$DIRECTCAST_KEY_ALIAS" || (echo "Missing DIRECTCAST_KEY_ALIAS secret" && exit 1)
+          test -n "$DIRECTCAST_KEY_PASS" || (echo "Missing DIRECTCAST_KEY_PASS secret" && exit 1)
+          mkdir -p app
+          printf '%s' "$DIRECTCAST_KEYSTORE_B64" | base64 --decode > app/release.keystore
+          test -s app/release.keystore
+          keytool -list -keystore app/release.keystore -storepass "$DIRECTCAST_KEYSTORE_PASS" -alias "$DIRECTCAST_KEY_ALIAS" >/dev/null
 
-      - name: Collect APK files
+      - name: Build signed update APK
+        env:
+          DIRECTCAST_KEYSTORE_PATH: release.keystore
+          DIRECTCAST_KEYSTORE_PASS: ${{ secrets.DIRECTCAST_KEYSTORE_PASS }}
+          DIRECTCAST_KEY_ALIAS: ${{ secrets.DIRECTCAST_KEY_ALIAS }}
+          DIRECTCAST_KEY_PASS: ${{ secrets.DIRECTCAST_KEY_PASS }}
+        run: |
+          gradle --no-daemon assembleRelease -PVERSION_CODE="$GITHUB_RUN_NUMBER" --stacktrace
+          test -s app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
+
+      - name: Collect APK
         run: |
           mkdir -p dist
-          find app/build/outputs/apk -type f -name "*.apk" -exec cp -v {} dist/ \;
-          test -n "$(find dist -maxdepth 1 -name '*.apk' -print -quit)"
-          ls -lh dist/
+          cp app/build/outputs/apk/release/app-release.apk dist/DirectCast-update.apk
+          ls -lh dist/DirectCast-update.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: DirectCast-APK
-          path: dist/*.apk
+          path: dist/DirectCast-update.apk
           if-no-files-found: error
 
       - name: Publish APK to rolling release
-        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
           name: DirectCast Latest APK
-          body: "Automated build from commit ${{ github.sha }} (run #${{ github.run_number }})."
-          files: dist/*.apk
+          body: "Signed update build from commit ${{ github.sha }} (run #${{ github.run_number }})."
+          files: dist/DirectCast-update.apk
           prerelease: true
           make_latest: false
