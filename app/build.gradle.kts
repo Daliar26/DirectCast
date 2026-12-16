@@ -18,7 +18,7 @@ android {
         applicationId = "com.directcast"
         minSdk = 29
         targetSdk = 34
-        versionCode = 4
+        versionCode = providers.gradleProperty("VERSION_CODE").orElse("5").get().toInt()
         versionName = "0.4.0"
     }
 
