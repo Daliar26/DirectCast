@@ -5,6 +5,7 @@ import android.media.MediaFormat
 import android.view.Surface
 import java.io.BufferedInputStream
 import java.io.DataInputStream
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
@@ -29,20 +30,30 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
 
     fun setSurface(surface: Surface?) {
         outputSurface = surface
-        if (surface != null && codecConfig != null && decoder == null) tryStartDecoder()
+        if (surface == null) {
+            // The fullscreen viewer can be dismissed/recreated while the TCP
+            // stream remains connected. Release the old decoder but keep CSD
+            // so a new Surface can immediately restart decoding.
+            releaseDecoder(clearConfig = false)
+        } else if (surface.isValid && codecConfig != null && decoder == null) {
+            tryStartDecoder()
+        }
     }
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
         Thread({
             try {
-                server = ServerSocket(PORT)
-                server!!.reuseAddress = true
+                server = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(PORT))
+                }
                 onStatus("Приёмник готов. Порт $PORT открыт.")
                 while (running.get()) {
-                    val accepted = server!!.accept()
+                    val accepted = server?.accept() ?: break
                     client = accepted
                     accepted.tcpNoDelay = true
+                    accepted.keepAlive = true
                     onStatus("Подключён отправитель: ${accepted.inetAddress.hostAddress}")
                     receiveLoop(accepted)
                     releaseDecoder()
@@ -55,6 +66,8 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
             } finally {
                 running.set(false)
                 releaseDecoder()
+                try { client?.close() } catch (_: Exception) { }
+                try { server?.close() } catch (_: Exception) { }
             }
         }, "DirectCast-TcpReceiver").start()
     }
@@ -64,7 +77,9 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         while (running.get() && !socket.isClosed) {
             val type = try { input.readUnsignedByte() } catch (_: Exception) { break }
             val length = try { input.readInt() } catch (_: Exception) { break }
-            if (length <= 0 || length > MAX_PACKET) throw IllegalStateException("Некорректный размер пакета: $length")
+            if (length <= 0 || length > MAX_PACKET) {
+                throw IllegalStateException("Некорректный размер пакета: $length")
+            }
             val payload = ByteArray(length)
             input.readFully(payload)
             when (type) {
@@ -76,6 +91,9 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                         videoWidth = buffer.int.coerceIn(320, 3840)
                         videoHeight = buffer.int.coerceIn(240, 3840)
                         onStatus("Поток ${videoWidth}×${videoHeight}. Получение видео…")
+                        if (codecConfig != null && outputSurface?.isValid == true && decoder == null) {
+                            tryStartDecoder()
+                        }
                     }
                 }
                 else -> throw IllegalStateException("Неизвестный тип пакета: $type")
@@ -91,27 +109,42 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         val isKeyFrame = (flags and 1) != 0
         val data = payload.copyOfRange(9, payload.size)
         if (data.isEmpty()) return
+
         if (isConfig) {
             codecConfig = data
+            onStatus("Получены параметры кодека H.264.")
             tryStartDecoder()
             return
         }
-        val codec = decoder ?: run {
-            if (isKeyFrame) tryStartDecoder()
-            decoder
-        } ?: return
+
+        var codec = decoder
+        if (codec == null && isKeyFrame) {
+            tryStartDecoder()
+            codec = decoder
+        }
+        codec ?: return
+
         try {
             val index = codec.dequeueInputBuffer(10_000)
             if (index >= 0) {
-                val buffer = codec.getInputBuffer(index) ?: return
-                buffer.clear()
-                if (data.size > buffer.remaining()) {
+                val buffer = codec.getInputBuffer(index)
+                if (buffer == null) {
                     codec.queueInputBuffer(index, 0, 0, ptsUs, 0)
                     return
                 }
+                buffer.clear()
+                if (data.size > buffer.remaining()) {
+                    codec.queueInputBuffer(index, 0, 0, ptsUs, 0)
+                    onStatus("Кадр превышает буфер декодера и пропущен.")
+                    return
+                }
                 buffer.put(data)
-                codec.queueInputBuffer(index, 0, data.size, ptsUs, if (isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                codec.queueInputBuffer(
+                    index, 0, data.size, ptsUs,
+                    if (isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                )
             }
+
             val info = MediaCodec.BufferInfo()
             var out = codec.dequeueOutputBuffer(info, 0)
             while (out >= 0) {
@@ -119,32 +152,42 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
                 out = codec.dequeueOutputBuffer(info, 0)
             }
         } catch (e: Exception) {
-            onStatus("Ошибка декодирования: ${e.message}")
-            releaseDecoder()
+            onStatus("Ошибка декодирования H.264: ${e.message}")
+            releaseDecoder(clearConfig = false)
         }
     }
 
+    @Synchronized
     private fun tryStartDecoder() {
         if (decoder != null) return
         val config = codecConfig ?: return
         val surface = outputSurface ?: return
+        if (!surface.isValid) return
         try {
             val nals = splitAnnexBNals(config)
             val sps = nals.firstOrNull { nalType(it) == 7 }
             val pps = nals.firstOrNull { nalType(it) == 8 }
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, videoWidth, videoHeight).apply {
+            val format = MediaFormat.createVideoFormat(
+                MediaFormat.MIMETYPE_VIDEO_AVC, videoWidth, videoHeight
+            ).apply {
                 setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(sps ?: config))
                 if (pps != null) setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(pps))
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_PACKET)
             }
             val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            codec.configure(format, surface, null, 0)
-            codec.start()
-            decoder = codec
-            onStatus("Декодер H.264 запущен. Приём видео…")
+            try {
+                codec.configure(format, surface, null, 0)
+                codec.start()
+                decoder = codec
+                onStatus("Декодер H.264 запущен. Приём видео…")
+            } catch (e: Exception) {
+                try { codec.stop() } catch (_: Exception) { }
+                try { codec.release() } catch (_: Exception) { }
+                throw e
+            }
         } catch (e: Exception) {
             onStatus("Не удалось запустить H.264 декодер: ${e.message}")
-            releaseDecoder()
+            releaseDecoder(clearConfig = false)
         }
     }
 
@@ -190,12 +233,13 @@ class TcpCastReceiver(private val onStatus: (String) -> Unit) {
         return result
     }
 
-    private fun releaseDecoder() {
+    @Synchronized
+    private fun releaseDecoder(clearConfig: Boolean = true) {
         val old = decoder
         decoder = null
         try { old?.stop() } catch (_: Exception) { }
         try { old?.release() } catch (_: Exception) { }
-        codecConfig = null
+        if (clearConfig) codecConfig = null
     }
 
     fun stop() {
