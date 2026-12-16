@@ -5,6 +5,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.view.Surface
+import kotlin.math.max
+import kotlin.math.min
 
 data class ConfiguredEncoder(
     val codec: MediaCodec,
@@ -26,6 +28,24 @@ object H264EncoderFactory {
         bitrateBps: Int,
         iFrameIntervalSec: Int = 1
     ): ConfiguredEncoder {
+        val safeWidth = max(320, width) and -2
+        val safeHeight = max(240, height) and -2
+        val longSide = max(safeWidth, safeHeight).toFloat()
+        val shortSide = min(safeWidth, safeHeight).toFloat()
+        val scale = min(1f, min(1280f / longSide, 720f / shortSide))
+        val fallbackWidth = max(320, (safeWidth * scale).toInt() and -2)
+        val fallbackHeight = max(240, (safeHeight * scale).toInt() and -2)
+
+        // Keep the sender's orientation and aspect ratio in every fallback.
+        // A fixed 1280x720 fallback rotated a portrait capture into a landscape
+        // encoder surface and could distort the entire transmitted screen.
+        val resolutions = listOf(
+            safeWidth to safeHeight,
+            ((safeWidth * 0.75).toInt() and -2).coerceAtLeast(320) to
+                ((safeHeight * 0.75).toInt() and -2).coerceAtLeast(240),
+            fallbackWidth to fallbackHeight
+        ).distinct()
+
         val candidates = findAvcEncoders()
         val bitrateModes = listOf(
             MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
@@ -36,14 +56,8 @@ object H264EncoderFactory {
             MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline,
             null
         )
-        val resolutions = listOf(
-            width to height,
-            (width * 0.75).toInt().and(1.inv()) to (height * 0.75).toInt().and(1.inv()),
-            1280 to 720
-        ).distinct()
 
         var lastError: Throwable? = null
-
         for (codecName in candidates) {
             for ((w, h) in resolutions) {
                 for (mode in bitrateModes) {
@@ -60,6 +74,7 @@ object H264EncoderFactory {
                                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalSec)
                                 setInteger(MediaFormat.KEY_BITRATE_MODE, mode)
+                                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                                 if (profile != null) {
                                     setInteger(MediaFormat.KEY_PROFILE, profile)
                                     setInteger(
@@ -68,7 +83,6 @@ object H264EncoderFactory {
                                     )
                                 }
                             }
-
                             codec = MediaCodec.createByCodecName(codecName)
                             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                             val surface = codec.createInputSurface()
@@ -80,9 +94,7 @@ object H264EncoderFactory {
                             try { inputSurface?.release() } catch (_: Exception) { }
                             try { codec?.stop() } catch (_: Exception) { }
                             try { codec?.release() } catch (_: Exception) { }
-                            if (e.errorCode == ERROR_UNSUPPORTED_CONFIG) {
-                                continue
-                            }
+                            if (e.errorCode == ERROR_UNSUPPORTED_CONFIG) continue
                         } catch (e: Exception) {
                             lastError = e
                             try { inputSurface?.release() } catch (_: Exception) { }
@@ -93,7 +105,6 @@ object H264EncoderFactory {
                 }
             }
         }
-
         throw IllegalStateException("Failed to initialize H.264 encoder after fallback attempts", lastError)
     }
 
