@@ -68,7 +68,6 @@ object NsdDiscovery {
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     if (serviceInfo.serviceType.trimEnd('.') != SERVICE_TYPE.trimEnd('.') ||
-                        serviceInfo.serviceName == SERVICE_NAME && serviceInfo.port <= 0 ||
                         !resolving.compareAndSet(false, true)) return
                     try {
                         manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
