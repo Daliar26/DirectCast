@@ -2,6 +2,7 @@ package com.directcast.sender.stream
 
 import android.media.MediaCodec
 import android.view.Surface
+import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -30,20 +31,13 @@ class TcpCastSender(
     private var telemetryThread: Thread? = null
 
     fun start(): Surface {
-        if (running.get()) {
-            return configured?.inputSurface ?: error("Encoder not initialized")
-        }
-        val enc = try {
-            H264EncoderFactory.createWithFallback(
-                width = width,
-                height = height,
-                fps = fps,
-                bitrateBps = abrController.currentBitrateBps
-            )
-        } catch (e: Exception) {
-            running.set(false)
-            throw e
-        }
+        if (running.get()) return configured?.inputSurface ?: error("Encoder not initialized")
+        val enc = H264EncoderFactory.createWithFallback(
+            width = width,
+            height = height,
+            fps = fps,
+            bitrateBps = abrController.currentBitrateBps
+        )
         configured = enc
         try {
             val info = java.nio.ByteBuffer.allocate(13)
@@ -61,15 +55,12 @@ class TcpCastSender(
             try { enc.codec.stop() } catch (_: Exception) { }
             try { enc.codec.release() } catch (_: Exception) { }
             try { enc.inputSurface.release() } catch (_: Exception) { }
-            running.set(false)
             throw e
         }
         running.set(true)
-
         encoderThread = Thread({ drainEncoder(enc.codec) }, "DirectCast-Encoder").apply { start() }
         senderThread = Thread({ sendLoop() }, "DirectCast-TcpSender").apply { start() }
         telemetryThread = Thread({ telemetryLoop() }, "DirectCast-Telemetry").apply { start() }
-
         return enc.inputSurface
     }
 
@@ -96,9 +87,7 @@ class TcpCastSender(
     private fun drainEncoder(codec: MediaCodec) {
         val bufferInfo = MediaCodec.BufferInfo()
         while (running.get()) {
-            if (frameQueue.consumeIdrRequest()) {
-                abrController.requestSyncFrame(codec)
-            }
+            if (frameQueue.consumeIdrRequest()) abrController.requestSyncFrame(codec)
 
             val outIndex = try {
                 codec.dequeueOutputBuffer(bufferInfo, 10_000L)
@@ -106,34 +95,83 @@ class TcpCastSender(
                 break
             }
 
-            if (outIndex >= 0) {
-                val outBuffer = codec.getOutputBuffer(outIndex)
-                if (outBuffer != null && bufferInfo.size > 0) {
-                    outBuffer.position(bufferInfo.offset)
-                    outBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                    val data = ByteArray(bufferInfo.size)
-                    outBuffer.get(data)
-
-                    val isKey = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                    val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-
-                    frameQueue.offer(
-                        EncodedPacket(
-                            ptsUs = bufferInfo.presentationTimeUs,
-                            isKeyFrame = isKey,
-                            isConfig = isConfig,
-                            capturedAtNs = System.nanoTime(),
-                            payload = data
-                        )
-                    )
+            when {
+                outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    // Some Android encoders publish SPS/PPS only through outputFormat,
+                    // not through a BUFFER_FLAG_CODEC_CONFIG output buffer. Without
+                    // forwarding these CSD bytes the receiver cannot initialize AVC.
+                    enqueueCodecConfig(codec.outputFormat)
                 }
-                try {
-                    codec.releaseOutputBuffer(outIndex, false)
-                } catch (_: IllegalStateException) {
-                    break
+                outIndex >= 0 -> {
+                    val outBuffer = codec.getOutputBuffer(outIndex)
+                    if (outBuffer != null && bufferInfo.size > 0) {
+                        outBuffer.position(bufferInfo.offset)
+                        outBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                        val data = ByteArray(bufferInfo.size)
+                        outBuffer.get(data)
+
+                        val isKey = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                        val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        frameQueue.offer(
+                            EncodedPacket(
+                                ptsUs = bufferInfo.presentationTimeUs,
+                                isKeyFrame = isKey,
+                                isConfig = isConfig,
+                                capturedAtNs = System.nanoTime(),
+                                payload = data
+                            )
+                        )
+                    }
+                    try {
+                        codec.releaseOutputBuffer(outIndex, false)
+                    } catch (_: IllegalStateException) {
+                        break
+                    }
                 }
             }
         }
+    }
+
+    private fun enqueueCodecConfig(format: android.media.MediaFormat) {
+        try {
+            val csd0 = format.getByteBuffer("csd-0")?.let(::copyRemaining)
+            val csd1 = format.getByteBuffer("csd-1")?.let(::copyRemaining)
+            if (csd0 == null && csd1 == null) return
+
+            val output = ByteArrayOutputStream()
+            if (csd0 != null && csd0.isNotEmpty()) output.write(ensureAnnexBStartCode(csd0))
+            if (csd1 != null && csd1.isNotEmpty()) output.write(ensureAnnexBStartCode(csd1))
+            val bytes = output.toByteArray()
+            if (bytes.isNotEmpty()) {
+                frameQueue.offer(
+                    EncodedPacket(
+                        ptsUs = 0L,
+                        isKeyFrame = false,
+                        isConfig = true,
+                        capturedAtNs = System.nanoTime(),
+                        payload = bytes
+                    )
+                )
+            }
+        } catch (_: Exception) {
+            // A later codec-config buffer may still provide the parameter sets.
+        }
+    }
+
+    private fun copyRemaining(source: java.nio.ByteBuffer): ByteArray {
+        val duplicate = source.duplicate()
+        val bytes = ByteArray(duplicate.remaining())
+        duplicate.get(bytes)
+        return bytes
+    }
+
+    private fun ensureAnnexBStartCode(data: ByteArray): ByteArray {
+        val hasStartCode = data.size >= 3 &&
+            data[0] == 0.toByte() && data[1] == 0.toByte() &&
+            (data[2] == 1.toByte() ||
+                (data.size >= 4 && data[2] == 0.toByte() && data[3] == 1.toByte()))
+        if (hasStartCode) return data
+        return byteArrayOf(0, 0, 0, 1) + data
     }
 
     private fun sendLoop() {
@@ -152,7 +190,7 @@ class TcpCastSender(
             }
             val writeMs = maxOf(1L, (System.nanoTime() - t0) / 1_000_000L)
             lastWriteMs.set(writeMs)
-            sentFrames.incrementAndGet()
+            if (!pkt.isConfig) sentFrames.incrementAndGet()
             sentBytes.addAndGet(wire.size.toLong())
 
             abrController.onFrameSent(
@@ -161,10 +199,7 @@ class TcpCastSender(
                 totalDroppedFrames = frameQueue.totalDropped(),
                 queueDepth = frameQueue.size()
             )
-
-            if (frameQueue.consumeIdrRequest()) {
-                abrController.requestSyncFrame(configured?.codec)
-            }
+            if (frameQueue.consumeIdrRequest()) abrController.requestSyncFrame(configured?.codec)
         }
     }
 
@@ -172,7 +207,6 @@ class TcpCastSender(
         var prevFrames = 0L
         var prevBytes = 0L
         var prevTimeMs = System.currentTimeMillis()
-
         while (running.get()) {
             try {
                 Thread.sleep(1000L)
@@ -185,10 +219,8 @@ class TcpCastSender(
             val dtSec = maxOf(0.1f, (nowMs - prevTimeMs) / 1000f)
             val curFrames = sentFrames.get()
             val curBytes = sentBytes.get()
-
             val actualFps = (curFrames - prevFrames) / dtSec
             val actualBitrateKbps = (((curBytes - prevBytes) * 8f) / 1000f / dtSec).toInt()
-
             prevFrames = curFrames
             prevBytes = curBytes
             prevTimeMs = nowMs
@@ -201,7 +233,6 @@ class TcpCastSender(
                 droppedFrames = frameQueue.totalDropped(),
                 queueDepth = frameQueue.size()
             )
-
             try {
                 synchronized(outputStream) {
                     outputStream.write(stats.toWireBytes())
