@@ -18,7 +18,7 @@ android {
         applicationId = "com.directcast"
         minSdk = 29
         targetSdk = 34
-        versionCode = 4
+        versionCode = providers.gradleProperty("VERSION_CODE").orElse("5").get().toInt()
         versionName = "0.4.0"
     }
 
@@ -62,4 +62,5 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
+    testImplementation("junit:junit:4.13.2")
 }

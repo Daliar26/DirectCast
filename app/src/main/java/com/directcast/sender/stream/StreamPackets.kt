@@ -21,12 +21,12 @@ data class TelemetryStats(
     val fps: Float,
     val bitrateKbps: Int,
     val targetBitrateKbps: Int,
-    val rttMs: Long,
+    val writeMs: Long,
     val droppedFrames: Long,
     val queueDepth: Int
 ) {
     fun toWireBytes(): ByteArray {
-        val json = """{"t":"stats","fps":${"%.1f".format(Locale.US, fps)},"br":$bitrateKbps,"tbr":$targetBitrateKbps,"rtt":$rttMs,"drop":$droppedFrames,"q":$queueDepth}"""
+        val json = """{"t":"stats","fps":${"%.1f".format(Locale.US, fps)},"br":$bitrateKbps,"tbr":$targetBitrateKbps,"writeMs":$writeMs,"drop":$droppedFrames,"q":$queueDepth}"""
         val body = json.toByteArray(Charsets.UTF_8)
         return ByteBuffer.allocate(1 + 4 + body.size)
             .order(ByteOrder.BIG_ENDIAN)
