@@ -24,7 +24,7 @@ object NetworkUtils {
         if (octets.any { it !in 0..255 }) return false
         val a = octets[0]
         val b = octets[1]
-        return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254)
+        return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254) || (a == 100 && b in 64..127)
     }
 
     /** DNS-SD/mDNS first; legacy UDP broadcast is a fallback. */
@@ -42,7 +42,7 @@ object NetworkUtils {
                 val wifiNetwork = connectivity.allNetworks.firstOrNull { network ->
                     connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
                 }
-                if (wifiNetwork != null) wifiNetwork.bindSocket(socket)
+                if (wifiNetwork != null) try { wifiNetwork.bindSocket(socket) } catch (_: Exception) { /* continue on the active default route */ }
                 socket.bind(InetSocketAddress("0.0.0.0", 0))
                 val targets = linkedSetOf<InetAddress>()
                 try {
