@@ -39,7 +39,8 @@ jobs:
         env:
           DIRECTCAST_KEYSTORE_B64: ${{ secrets.DIRECTCAST_KEYSTORE_B64 }}
         run: |
-          printf '%s' "$DIRECTCAST_KEYSTORE_B64" | base64 --decode > release.keystore
+          mkdir -p app
+          printf '%s' "$DIRECTCAST_KEYSTORE_B64" | base64 --decode > app/release.keystore
 
       - name: Build APK
         env:
