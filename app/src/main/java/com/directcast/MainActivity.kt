@@ -1,6 +1,8 @@
 package com.directcast
 
 import android.app.Activity
+import android.Manifest
+import android.content.pm.PackageManager
 import android.app.Dialog
 import android.content.Intent
 import android.graphics.Matrix
@@ -44,6 +46,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var videoHeight = 720
     private val projectionRequest = 4107
     private val fileRequest = 4108
+    private val audioPermissionRequest = 4109
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,18 +95,7 @@ class MainActivity : AppCompatActivity() {
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
             text = "Транслировать экран"
-            setOnClickListener {
-                val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
-                try {
-                    require(ip.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$"))) { "IP" }
-                    require(ip.split(".").all { it.toInt() in 0..255 }) { "IP" }
-                    val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    startActivityForResult(manager.createScreenCaptureIntent(), projectionRequest)
-                    status.text = "Ожидание разрешения на захват экрана…"
-                } catch (_: Exception) {
-                    status.text = "Введите корректный IPv4-адрес приёмника."
-                }
-            }
+            setOnClickListener { requestScreenCapture() }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(Button(this).apply {
             text = "Принимать трансляцию и файлы"
@@ -130,6 +122,45 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(status, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun requestScreenCapture() {
+        val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
+        val valid = ip.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")) &&
+            ip.split(".").all { it.toIntOrNull() in 0..255 }
+        if (!valid) {
+            status.text = "Введите корректный IPv4-адрес приёмника."
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            status.text = "Разрешите доступ к аудио для передачи системного звука."
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), audioPermissionRequest)
+        } else {
+            beginScreenCapture()
+        }
+    }
+
+    private fun beginScreenCapture() {
+        try {
+            val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            startActivityForResult(manager.createScreenCaptureIntent(), projectionRequest)
+            status.text = "Ожидание разрешения на захват экрана…"
+        } catch (e: Exception) {
+            status.text = "Не удалось запросить захват экрана: ${e.message}"
+        }
+    }
+
+    @Deprecated("Deprecated in Android API; retained for broad device compatibility")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == audioPermissionRequest) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                status.text = "Доступ к системному звуку разрешён."
+            } else {
+                status.text = "Продолжу передачу изображения без системного звука."
+            }
+            beginScreenCapture()
+        }
     }
 
     private fun startReceiver() {
