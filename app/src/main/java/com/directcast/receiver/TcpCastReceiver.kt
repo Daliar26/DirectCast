@@ -17,7 +17,10 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-class TcpCastReceiver(\n    private val onStatus: (String) -> Unit,\n    private val onVideoSize: (Int, Int) -> Unit = { _, _ -> }\n) {
+class TcpCastReceiver(
+    private val onStatus: (String) -> Unit,
+    private val onVideoSize: (Int, Int) -> Unit = { _, _ -> }
+) {
     companion object {
         private const val PORT = 5001
         private const val MAX_PACKET = 16 * 1024 * 1024
