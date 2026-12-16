@@ -1,6 +1,7 @@
 package com.directcast
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
@@ -8,12 +9,14 @@ import android.net.wifi.WifiManager
 import android.net.nsd.NsdManager
 import android.content.pm.PackageManager
 import android.view.Gravity
+import android.view.WindowManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.FrameLayout
 import android.widget.Spinner
 import android.widget.ArrayAdapter
 import android.widget.TextView
@@ -33,7 +36,8 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var ipInput: EditText
-    private lateinit var surfaceView: SurfaceView
+    private var videoSurface: SurfaceView? = null
+    private var videoDialog: Dialog? = null
     private lateinit var qualitySpinner: Spinner
     private val io = Executors.newCachedThreadPool()
     @Volatile private var receiver: TcpCastReceiver? = null
@@ -129,6 +133,7 @@ class MainActivity : AppCompatActivity() {
                 stopService(Intent(this@MainActivity, ScreenCastService::class.java))
                 receiver?.stop()
                 receiver = null
+                dismissFullscreenVideo()
                 fileReceiver?.stop()
                 fileReceiver = null
                 NsdDiscovery.stopAdvertising(applicationContext, nsdRegistration)
@@ -142,17 +147,85 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 14, 0, 12)
         }
         root.addView(status, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        surfaceView = SurfaceView(this)
-        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) { receiver?.setSurface(holder.surface) }
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { receiver?.setSurface(holder.surface) }
-            override fun surfaceDestroyed(holder: SurfaceHolder) { receiver?.setSurface(null) }
-        })
-        root.addView(surfaceView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 320))
         setContentView(ScrollView(this).apply {
             isFillViewport = true
             addView(root, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         })
+    }
+
+    /**
+     * Opens the incoming stream immediately in a dedicated full-screen viewer.
+     * The preview is deliberately not embedded in the scrolling home page.
+     */
+    private fun showFullscreenVideo() {
+        if (isFinishing || isDestroyed || videoDialog?.isShowing == true) return
+
+        val dialog = Dialog(this)
+        val frame = FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+        }
+        val surface = SurfaceView(this)
+        videoSurface = surface
+        surface.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                if (holder.surface.isValid) receiver?.setSurface(holder.surface)
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                if (holder.surface.isValid) receiver?.setSurface(holder.surface)
+            }
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                receiver?.setSurface(null)
+            }
+        })
+        frame.addView(surface, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        val close = Button(this).apply {
+            text = "Свернуть"
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundColor(0x99000000.toInt())
+            setOnClickListener { dialog.dismiss() }
+        }
+        frame.addView(close, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply {
+            val margin = (16 * resources.displayMetrics.density).toInt()
+            setMargins(margin, margin, margin, margin)
+        })
+
+        dialog.setContentView(frame)
+        dialog.setCancelable(true)
+        dialog.setOnDismissListener {
+            receiver?.setSurface(null)
+            videoSurface = null
+            if (videoDialog === dialog) videoDialog = null
+        }
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.black)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            decorView.systemUiVisibility = (
+                android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
+        }
+        videoDialog = dialog
+        dialog.show()
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    }
+
+    private fun dismissFullscreenVideo() {
+        val dialog = videoDialog
+        videoDialog = null
+        if (dialog?.isShowing == true) dialog.dismiss()
+        videoSurface = null
     }
 
     private fun openFilePickerFor(ip: String) {
@@ -186,10 +259,18 @@ class MainActivity : AppCompatActivity() {
             status.text = "Приёмник уже запущен."
             return
         }
-        receiver = TcpCastReceiver { message -> runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message } }.also {
-            if (surfaceView.holder.surface?.isValid == true) it.setSurface(surfaceView.holder.surface)
-            it.start()
-        }
+        receiver = TcpCastReceiver { message ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    status.text = message
+                    when {
+                        message.startsWith("Подключён отправитель:") -> showFullscreenVideo()
+                        message.startsWith("Соединение завершено") -> dismissFullscreenVideo()
+                        message.startsWith("Ошибка приёмника:") -> dismissFullscreenVideo()
+                    }
+                }
+            }
+        }.also { it.start() }
         if (fileReceiver == null) {
             fileReceiver = FileTransferReceiver(this, onStatus = { message ->
                 runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message }
