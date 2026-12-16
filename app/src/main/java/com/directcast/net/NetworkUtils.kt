@@ -3,36 +3,72 @@ package com.directcast.net
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.SocketTimeoutException
+import java.util.LinkedHashSet
 
 object NetworkUtils {
     const val DISCOVERY_PORT = 5000
     const val PROBE_PAYLOAD = "DIRECTCAST_DISCOVER_V1"
+    private const val RESPONSE_PAYLOAD = "DIRECTCAST_RECEIVER_V1"
 
     fun normalizeIpInput(raw: String): String {
-        return raw
-            .replace(',', '.')
-            .replace(' ', '.')
-            .replace(Regex("\\.+"), ".")
-            .trim('.')
+        return raw.trim().removePrefix("[").removeSuffix("]")
     }
 
-    fun discoverReceiverIp(timeoutMs: Int = 1200): String? {
+    fun discoverReceiverIp(timeoutMs: Int = 2500): String? {
+        if (timeoutMs <= 0) return null
         return try {
             DatagramSocket().use { socket ->
                 socket.broadcast = true
                 socket.soTimeout = timeoutMs
+                socket.receiveBufferSize = 4096
                 val data = PROBE_PAYLOAD.toByteArray(Charsets.UTF_8)
-                val broadcastAddr = InetAddress.getByName("255.255.255.255")
-                socket.send(DatagramPacket(data, data.size, broadcastAddr, DISCOVERY_PORT))
+                val targets = LinkedHashSet<InetAddress>()
 
-                val buf = ByteArray(256)
-                val response = DatagramPacket(buf, buf.size)
-                socket.receive(response)
-                response.address?.hostAddress
+                // Directed broadcasts work on phone hotspots where the global
+                // 255.255.255.255 broadcast is filtered by the Wi-Fi stack.
+                try {
+                    val interfaces = NetworkInterface.getNetworkInterfaces()
+                    while (interfaces != null && interfaces.hasMoreElements()) {
+                        val networkInterface = interfaces.nextElement()
+                        if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                        val addresses = networkInterface.interfaceAddresses
+                        for (interfaceAddress in addresses) {
+                            val broadcast = interfaceAddress.broadcast
+                            if (broadcast != null && !broadcast.isLoopbackAddress) targets.add(broadcast)
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Fall back to the limited broadcast address below.
+                }
+                targets.add(InetAddress.getByName("255.255.255.255"))
+
+                for (target in targets) {
+                    try {
+                        socket.send(DatagramPacket(data, data.size, target, DISCOVERY_PORT))
+                    } catch (_: Exception) {
+                        // One unavailable interface must not prevent other probes.
+                    }
+                }
+
+                val startedAt = System.nanoTime()
+                val timeoutNs = timeoutMs * 1_000_000L
+                val buffer = ByteArray(256)
+                while (true) {
+                    val remainingMs = ((timeoutNs - (System.nanoTime() - startedAt)) / 1_000_000L).toInt()
+                    if (remainingMs <= 0) return@use null
+                    socket.soTimeout = remainingMs.coerceAtLeast(1)
+                    val response = DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(response)
+                    } catch (_: SocketTimeoutException) {
+                        return@use null
+                    }
+                    val text = String(response.data, response.offset, response.length, Charsets.UTF_8)
+                    if (text == RESPONSE_PAYLOAD) return@use response.address?.hostAddress
+                }
             }
-        } catch (_: SocketTimeoutException) {
-            null
         } catch (_: Exception) {
             null
         }
