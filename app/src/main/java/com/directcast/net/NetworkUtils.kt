@@ -26,21 +26,18 @@ object NetworkUtils {
                 val data = PROBE_PAYLOAD.toByteArray(Charsets.UTF_8)
                 val targets = LinkedHashSet<InetAddress>()
 
-                // Directed broadcasts work on phone hotspots where the global
-                // 255.255.255.255 broadcast is filtered by the Wi-Fi stack.
                 try {
                     val interfaces = NetworkInterface.getNetworkInterfaces()
                     while (interfaces != null && interfaces.hasMoreElements()) {
                         val networkInterface = interfaces.nextElement()
                         if (!networkInterface.isUp || networkInterface.isLoopback) continue
-                        val addresses = networkInterface.interfaceAddresses
-                        for (interfaceAddress in addresses) {
+                        for (interfaceAddress in networkInterface.interfaceAddresses) {
                             val broadcast = interfaceAddress.broadcast
                             if (broadcast != null && !broadcast.isLoopbackAddress) targets.add(broadcast)
                         }
                     }
                 } catch (_: Exception) {
-                    // Fall back to the limited broadcast address below.
+                    // Fall back to limited broadcast below.
                 }
                 targets.add(InetAddress.getByName("255.255.255.255"))
 
@@ -48,26 +45,32 @@ object NetworkUtils {
                     try {
                         socket.send(DatagramPacket(data, data.size, target, DISCOVERY_PORT))
                     } catch (_: Exception) {
-                        // One unavailable interface must not prevent other probes.
+                        // Continue probing other active interfaces.
                     }
                 }
 
                 val startedAt = System.nanoTime()
-                val timeoutNs = timeoutMs * 1_000_000L
+                val timeoutNs = timeoutMs.toLong() * 1_000_000L
                 val buffer = ByteArray(256)
-                while (true) {
+                var found: String? = null
+                var timedOut = false
+                while (found == null && !timedOut) {
                     val remainingMs = ((timeoutNs - (System.nanoTime() - startedAt)) / 1_000_000L).toInt()
-                    if (remainingMs <= 0) return@use null
-                    socket.soTimeout = remainingMs.coerceAtLeast(1)
-                    val response = DatagramPacket(buffer, buffer.size)
-                    try {
-                        socket.receive(response)
-                    } catch (_: SocketTimeoutException) {
-                        return@use null
+                    if (remainingMs <= 0) {
+                        timedOut = true
+                    } else {
+                        socket.soTimeout = remainingMs.coerceAtLeast(1)
+                        val response = DatagramPacket(buffer, buffer.size)
+                        try {
+                            socket.receive(response)
+                            val text = String(response.data, response.offset, response.length, Charsets.UTF_8)
+                            if (text == RESPONSE_PAYLOAD) found = response.address?.hostAddress
+                        } catch (_: SocketTimeoutException) {
+                            timedOut = true
+                        }
                     }
-                    val text = String(response.data, response.offset, response.length, Charsets.UTF_8)
-                    if (text == RESPONSE_PAYLOAD) return@use response.address?.hostAddress
                 }
+                found
             }
         } catch (_: Exception) {
             null
