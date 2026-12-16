@@ -27,8 +27,8 @@ object NsdDiscovery {
             setAttribute("protocol", "directcast-v1")
         }
         val listener = object : NsdManager.RegistrationListener {
-            override fun onRegistration(registrationInfo: NsdServiceInfo) = Unit
-            override fun onUnregistration(serviceInfo: NsdServiceInfo) = Unit
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) = Unit
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
         }
