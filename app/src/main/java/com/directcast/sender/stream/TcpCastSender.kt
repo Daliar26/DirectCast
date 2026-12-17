@@ -12,10 +12,10 @@ class TcpCastSender(
     private val width: Int,
     private val height: Int,
     private val fps: Int = 30,
-    initialBitrateBps: Int = 4_000_000
+    initialBitrateBps: Int = 2_500_000
 ) {
     private val running = AtomicBoolean(false)
-    private val frameQueue = BoundedFrameQueue(maxFrames = 4, maxFrameAgeMs = 120L, idrDropThreshold = 2)
+    private val frameQueue = BoundedFrameQueue(maxFrames = 3, maxFrameAgeMs = 100L, idrDropThreshold = 2)
     private val abrController = AdaptiveBitrateController(initialBitrateBps = initialBitrateBps)
 
     private val sentFrames = AtomicLong(0L)
