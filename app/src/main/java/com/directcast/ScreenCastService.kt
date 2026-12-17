@@ -71,7 +71,7 @@ class ScreenCastService : Service() {
             socket = Socket().apply {
                 tcpNoDelay = true
                 keepAlive = true
-                sendBufferSize = 1024 * 1024
+                sendBufferSize = 128 * 1024
                 connect(InetSocketAddress(host, 5001), 8000)
             }
             val metrics = DisplayMetrics()
@@ -91,7 +91,7 @@ class ScreenCastService : Service() {
             activeProjection.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() { stopSelf() }
             }, android.os.Handler(mainLooper))
-            val stream = TcpCastSender(socket!!.getOutputStream(), width, height, 30, 3_000_000)
+            val stream = TcpCastSender(socket!!.getOutputStream(), width, height, 30, 2_500_000)
             sender = stream
             val inputSurface = stream.start()
             display = activeProjection.createVirtualDisplay(
