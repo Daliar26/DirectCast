@@ -80,7 +80,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 8, 0, 18)
         })
         ipInput = EditText(this).apply {
-            hint = "IP телефона-приёмника (например, 192.168.1.20)"
+            hint = "IP приёмника (необязательно — поиск автоматически)"
             setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT
         }
@@ -133,10 +133,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestScreenCapture() {
         val ip = NetworkUtils.normalizeIpInput(ipInput.text.toString())
-        val valid = ip.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")) &&
-            ip.split(".").all { it.toIntOrNull() in 0..255 }
+        val valid = ip.isBlank() || (ip.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")) &&
+            ip.split(".").all { it.toIntOrNull() in 0..255 })
         if (!valid) {
-            status.text = "Введите корректный IPv4-адрес приёмника."
+            status.text = "Введите корректный IPv4 или оставьте поле пустым для автоматического поиска."
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -394,7 +394,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 try {
                     ContextCompat.startForegroundService(this, intent)
-                    status.text = "Подключение к $ip…"
+                    status.text = if (ip.isBlank()) "Поиск приёмника и подключение…" else "Подключение к $ip…"
                 } catch (e: Exception) {
                     status.text = "Не удалось запустить трансляцию: ${e.message}"
                 }
