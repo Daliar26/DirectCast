@@ -53,6 +53,11 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
         startDiscoveryResponder()
+        // Keep this device discoverable and ready to accept a peer immediately.
+        // Previously discovery replies were sent only when the user manually
+        // pressed "Принимать трансляцию и файлы", so two idle app instances
+        // could not find one another.
+        startReceiver()
     }
 
     private fun buildUi() {
