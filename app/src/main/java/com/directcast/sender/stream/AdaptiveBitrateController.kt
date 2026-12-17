@@ -6,11 +6,11 @@ import kotlin.math.max
 import kotlin.math.min
 
 class AdaptiveBitrateController(
-    private val minBitrateBps: Int = 1_200_000,
-    private val maxBitrateBps: Int = 8_000_000,
-    initialBitrateBps: Int = 4_000_000,
-    private val targetWriteLatencyMs: Long = 35L,
-    private val severeCongestionLatencyMs: Long = 90L
+    private val minBitrateBps: Int = 450_000,
+    private val maxBitrateBps: Int = 5_000_000,
+    initialBitrateBps: Int = 2_500_000,
+    private val targetWriteLatencyMs: Long = 45L,
+    private val severeCongestionLatencyMs: Long = 120L
 ) {
     @Volatile
     var currentBitrateBps: Int = initialBitrateBps.coerceIn(minBitrateBps, maxBitrateBps)
