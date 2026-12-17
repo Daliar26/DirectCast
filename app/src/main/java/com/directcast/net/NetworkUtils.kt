@@ -11,6 +11,38 @@ object NetworkUtils {
     const val DISCOVERY_PORT = 5000
     const val PROBE_PAYLOAD = "DIRECTCAST_DISCOVER_V1"
     private const val RESPONSE_PAYLOAD = "DIRECTCAST_RECEIVER_V1"
+    const val RECEIVER_BEACON = "DIRECTCAST_PEER_V1|RECEIVER"
+    const val SENDER_BEACON = "DIRECTCAST_PEER_V1|SENDER"
+
+    fun broadcastAddresses(): Set<InetAddress> {
+        val targets = LinkedHashSet<InetAddress>()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                val networkInterface = interfaces.nextElement()
+                if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                for (interfaceAddress in networkInterface.interfaceAddresses) {
+                    val broadcast = interfaceAddress.broadcast
+                    if (broadcast != null && !broadcast.isLoopbackAddress) targets.add(broadcast)
+                }
+            }
+        } catch (_: Exception) { }
+        try { targets.add(InetAddress.getByName("255.255.255.255")) } catch (_: Exception) { }
+        return targets
+    }
+
+    fun announce(rolePayload: String) {
+        val data = rolePayload.toByteArray(Charsets.UTF_8)
+        try {
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                for (target in broadcastAddresses()) {
+                    try { socket.send(DatagramPacket(data, data.size, target, DISCOVERY_PORT)) }
+                    catch (_: Exception) { }
+                }
+            }
+        } catch (_: Exception) { }
+    }
 
     fun normalizeIpInput(raw: String): String {
         return raw.trim().removePrefix("[").removeSuffix("]")
@@ -24,22 +56,7 @@ object NetworkUtils {
                 socket.soTimeout = timeoutMs
                 socket.receiveBufferSize = 4096
                 val data = PROBE_PAYLOAD.toByteArray(Charsets.UTF_8)
-                val targets = LinkedHashSet<InetAddress>()
-
-                try {
-                    val interfaces = NetworkInterface.getNetworkInterfaces()
-                    while (interfaces != null && interfaces.hasMoreElements()) {
-                        val networkInterface = interfaces.nextElement()
-                        if (!networkInterface.isUp || networkInterface.isLoopback) continue
-                        for (interfaceAddress in networkInterface.interfaceAddresses) {
-                            val broadcast = interfaceAddress.broadcast
-                            if (broadcast != null && !broadcast.isLoopbackAddress) targets.add(broadcast)
-                        }
-                    }
-                } catch (_: Exception) {
-                    // Fall back to limited broadcast below.
-                }
-                targets.add(InetAddress.getByName("255.255.255.255"))
+                val targets = broadcastAddresses()
 
                 for (target in targets) {
                     try {
@@ -64,7 +81,7 @@ object NetworkUtils {
                         try {
                             socket.receive(response)
                             val text = String(response.data, response.offset, response.length, Charsets.UTF_8)
-                            if (text == RESPONSE_PAYLOAD) found = response.address?.hostAddress
+                            if (text == RESPONSE_PAYLOAD || text == RECEIVER_BEACON) found = response.address?.hostAddress
                         } catch (_: SocketTimeoutException) {
                             timedOut = true
                         }
