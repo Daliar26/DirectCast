@@ -21,6 +21,7 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import com.directcast.sender.stream.TcpCastSender
+import com.directcast.net.NetworkUtils
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,6 +41,8 @@ class ScreenCastService : Service() {
     private var audioRecord: AudioRecord? = null
     private var audioThread: Thread? = null
     private val audioRunning = AtomicBoolean(false)
+    private val senderBeaconRunning = AtomicBoolean(false)
+    private var senderBeaconThread: Thread? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -61,12 +64,15 @@ class ScreenCastService : Service() {
 
     private fun startStreaming(intent: Intent) {
         try {
-            val host = intent.getStringExtra(EXTRA_HOST)?.trim().orEmpty()
-            require(host.isNotBlank()) { "Не указан IP приёмника" }
+            startSenderBeacon()
+            val manualHost = intent.getStringExtra(EXTRA_HOST)?.trim().orEmpty()
+            val host = if (manualHost.isNotBlank()) manualHost else
+                NetworkUtils.discoverReceiverIp(8000) ?: error("Приёмник не найден. Убедитесь, что устройства в одной локальной сети.")
             socket = Socket().apply {
                 tcpNoDelay = true
                 keepAlive = true
-                connect(InetSocketAddress(host, 5001), 6000)
+                sendBufferSize = 1024 * 1024
+                connect(InetSocketAddress(host, 5001), 8000)
             }
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
@@ -100,6 +106,22 @@ class ScreenCastService : Service() {
         }
     }
 
+    private fun startSenderBeacon() {
+        if (!senderBeaconRunning.compareAndSet(false, true)) return
+        senderBeaconThread = Thread({
+            while (senderBeaconRunning.get()) {
+                NetworkUtils.announce(NetworkUtils.SENDER_BEACON)
+                try { Thread.sleep(1000L) } catch (_: InterruptedException) { break }
+            }
+        }, "DirectCast-SenderDiscovery").apply { isDaemon = true; start() }
+    }
+
+    private fun stopSenderBeacon() {
+        senderBeaconRunning.set(false)
+        senderBeaconThread?.interrupt()
+        try { senderBeaconThread?.join(500L) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        senderBeaconThread = null
+    }
     private fun startAudioCapture(activeProjection: MediaProjection, stream: TcpCastSender) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             postToast("DirectCast: системный звук выключен — нет разрешения на захват аудио.")
@@ -168,6 +190,7 @@ class ScreenCastService : Service() {
     }
 
     override fun onDestroy() {
+        stopSenderBeacon()
         stopAudioCapture()
         try { display?.release() } catch (_: Exception) { }
         display = null
