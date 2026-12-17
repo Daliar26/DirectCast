@@ -30,6 +30,7 @@ import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -40,6 +41,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var fileReceiver: FileTransferReceiver? = null
     @Volatile private var discoverySocket: DatagramSocket? = null
     private var viewerDialog: Dialog? = null
+    @Volatile private var lastPeerStatusAtMs = 0L
     private var textureView: TextureView? = null
     private var decoderSurface: android.view.Surface? = null
     @Volatile private var videoWidth = 1280
@@ -311,25 +313,49 @@ class MainActivity : AppCompatActivity() {
     private fun startDiscoveryResponder() {
         io.execute {
             try {
-                val socket = DatagramSocket(NetworkUtils.DISCOVERY_PORT, InetAddress.getByName("0.0.0.0"))
-                socket.broadcast = true
+                val socket = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    soTimeout = 500
+                    bind(java.net.InetSocketAddress(InetAddress.getByName("0.0.0.0"), NetworkUtils.DISCOVERY_PORT))
+                }
                 discoverySocket = socket
                 val buffer = ByteArray(128)
+                var lastBeaconAt = 0L
                 while (!socket.isClosed) {
-                    val packet = DatagramPacket(buffer, buffer.size)
-                    socket.receive(packet)
-                    val request = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                    if (request == NetworkUtils.PROBE_PAYLOAD && receiver != null) {
-                        val response = "DIRECTCAST_RECEIVER_V1".toByteArray(Charsets.UTF_8)
-                        socket.send(DatagramPacket(response, response.size, packet.address, packet.port))
+                    val now = System.currentTimeMillis()
+                    if (receiver != null && now - lastBeaconAt >= 1000L) {
+                        val beacon = NetworkUtils.RECEIVER_BEACON.toByteArray(Charsets.UTF_8)
+                        for (target in NetworkUtils.broadcastAddresses()) {
+                            try { socket.send(DatagramPacket(beacon, beacon.size, target, NetworkUtils.DISCOVERY_PORT)) } catch (_: Exception) { }
+                        }
+                        lastBeaconAt = now
                     }
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(packet)
+                        val message = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                        when {
+                            message == NetworkUtils.PROBE_PAYLOAD && receiver != null -> {
+                                val response = "DIRECTCAST_RECEIVER_V1".toByteArray(Charsets.UTF_8)
+                                socket.send(DatagramPacket(response, response.size, packet.address, packet.port))
+                            }
+                            message == NetworkUtils.SENDER_BEACON -> {
+                                val peerIp = packet.address.hostAddress ?: "неизвестен"
+                                val eventAt = System.currentTimeMillis()
+                                if (eventAt - lastPeerStatusAtMs > 3000L) {
+                                    lastPeerStatusAtMs = eventAt
+                                    runOnUiThread { if (!isFinishing && receiver != null) status.text = "Найден передатчик: $peerIp" }
+                                }
+                            }
+                        }
+                    } catch (_: SocketTimeoutException) { }
                 }
             } catch (_: Exception) {
                 // Socket closure is expected when the activity is destroyed.
             }
         }
     }
-
     @Deprecated("Deprecated in Android API; retained for broad device compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
