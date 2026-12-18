@@ -29,22 +29,23 @@ object H264EncoderFactory {
         bitrateBps: Int,
         iFrameIntervalSec: Int = 1
     ): ConfiguredEncoder {
-        val safeWidth = max(320, width) and -2
-        val safeHeight = max(240, height) and -2
-        val longSide = max(safeWidth, safeHeight).toFloat()
-        val shortSide = min(safeWidth, safeHeight).toFloat()
+        val sourceWidth = max(320, width) and -2
+        val sourceHeight = max(240, height) and -2
+        val longSide = max(sourceWidth, sourceHeight).toFloat()
+        val shortSide = min(sourceWidth, sourceHeight).toFloat()
+        // Never feed a projector decoder a full 1080x2400 phone frame.
+        // Keep portrait/landscape orientation while limiting the stream to
+        // 1280x720-equivalent pixels for a stable 30 fps on modest receivers.
         val scale = min(1f, min(1280f / longSide, 720f / shortSide))
-        val fallbackWidth = max(320, (safeWidth * scale).toInt() and -2)
-        val fallbackHeight = max(240, (safeHeight * scale).toInt() and -2)
+        val safeWidth = max(320, (sourceWidth * scale).toInt() and -2)
+        val safeHeight = max(240, (sourceHeight * scale).toInt() and -2)
+        val reducedWidth = max(320, (safeWidth * 0.75).toInt() and -2)
+        val reducedHeight = max(240, (safeHeight * 0.75).toInt() and -2)
 
         // Keep the sender's orientation and aspect ratio in every fallback.
-        // A fixed 1280x720 fallback rotated a portrait capture into a landscape
-        // encoder surface and could distort the entire transmitted screen.
         val resolutions = listOf(
             safeWidth to safeHeight,
-            ((safeWidth * 0.75).toInt() and -2).coerceAtLeast(320) to
-                ((safeHeight * 0.75).toInt() and -2).coerceAtLeast(240),
-            fallbackWidth to fallbackHeight
+            reducedWidth to reducedHeight
         ).distinct()
 
         val candidates = findAvcEncoders()
