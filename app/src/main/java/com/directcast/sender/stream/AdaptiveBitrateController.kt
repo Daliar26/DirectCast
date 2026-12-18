@@ -7,8 +7,8 @@ import kotlin.math.min
 
 class AdaptiveBitrateController(
     private val minBitrateBps: Int = 450_000,
-    private val maxBitrateBps: Int = 5_000_000,
-    initialBitrateBps: Int = 2_500_000,
+    private val maxBitrateBps: Int = 2_500_000,
+    initialBitrateBps: Int = 1_500_000,
     private val targetWriteLatencyMs: Long = 45L,
     private val severeCongestionLatencyMs: Long = 120L
 ) {
@@ -39,9 +39,6 @@ class AdaptiveBitrateController(
             }
             writeDurationMs > targetWriteLatencyMs || deltaDrops > 0 -> {
                 max(minBitrateBps, (previous * 0.88).toInt())
-            }
-            writeDurationMs < (targetWriteLatencyMs / 2) && deltaDrops == 0L && queueDepth == 0 -> {
-                min(maxBitrateBps, previous + 250_000)
             }
             else -> previous
         }
