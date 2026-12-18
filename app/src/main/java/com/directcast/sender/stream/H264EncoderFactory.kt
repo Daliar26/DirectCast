@@ -4,6 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.os.Build
 import android.view.Surface
 import kotlin.math.max
 import kotlin.math.min
@@ -112,6 +113,11 @@ object H264EncoderFactory {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         return list.codecInfos
             .filter { it.isEncoder && it.supportedTypes.any { t -> t.equals(MIME_AVC, ignoreCase = true) } }
+            .sortedBy {
+                if (Build.VERSION.SDK_INT >= 29 && it.isHardwareAccelerated) 0
+                else if (Build.VERSION.SDK_INT >= 29 && it.isSoftwareOnly) 2
+                else 1
+            }
             .map { it.name }
     }
 }
