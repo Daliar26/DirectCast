@@ -91,7 +91,7 @@ class ScreenCastService : Service() {
             activeProjection.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() { stopSelf() }
             }, android.os.Handler(mainLooper))
-            val stream = TcpCastSender(socket!!.getOutputStream(), width, height, 30, 2_500_000)
+            val stream = TcpCastSender(socket!!.getOutputStream(), width, height, 24, 1_500_000)
             sender = stream
             val inputSurface = stream.start()
             display = activeProjection.createVirtualDisplay(
